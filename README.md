@@ -1,0 +1,195 @@
+# Win10UP2Win11advisor
+
+> **Asistente de Diagnóstico de Actualización Windows 10 → Windows 11**
+> Versión 1.0.0 · Solo lectura · Sin envío de datos · Sin telemetría
+
+---
+
+## ¿Qué hace esta herramienta?
+
+`Win10UP2Win11advisor` inspecciona, filtra, correlaciona y exporta reportes de diagnóstico para identificar **por qué una actualización de Windows 10 (Pro/Home) hacia Windows 11 (Pro/Home) falla o revierte automáticamente** al sistema anterior.
+
+Analiza:
+- **Canal de eventos** `Microsoft-Windows-WindowsUpdateClient/Operational`
+- **Logs de configuración** (`setuperr.log`, `setupact.log`) en `C:\$Windows.~BT\Sources\Panther`
+- **Logs de reversión** en `C:\$Windows.~BT\Sources\Rollback`
+- **Fallback automático** a `C:\Windows\Panther` si las rutas primarias no existen
+
+> [!IMPORTANT]
+> La herramienta es **solo lectura**: no modifica, elimina ni altera ningún archivo del sistema ni configuración de Windows.
+
+---
+
+## Requisitos
+
+| Requisito | Detalle |
+|-----------|---------|
+| **Sistema operativo** | Windows 10 Pro o Home (con intento de actualización a Windows 11) |
+| **PowerShell** | PowerShell 7 (`pwsh.exe`) — motor principal. Fallback automático a Windows PowerShell 5.1 si PS7 no está disponible |
+| **Privilegios** | Administrador (la herramienta se auto-eleva con UAC al lanzarse) |
+| **Espacio** | < 5 MB para los reportes generados |
+
+---
+
+## Modos de ejecución
+
+### 1. Ejecutable directo (recomendado para usuarios finales)
+
+Descarga el repositorio y ejecuta:
+
+```
+Win10UP2Win11advisor.exe
+```
+
+El ejecutable:
+1. Solicita elevación UAC automáticamente
+2. Muestra un popup para elegir entre **Modo GUI** (interfaz visual) o **Modo CLI** (consola)
+3. Lanza la interfaz elegida con privilegios de Administrador garantizados
+
+---
+
+### 2. Ejecución remota del script (estilo `winutil`)
+
+Desde una consola PowerShell **elevada** (Ejecutar como administrador):
+
+```powershell
+irm "https://raw.githubusercontent.com/TU_USUARIO/Win10UP2Win11advisor/main/Win10UP2Win11advisor.ps1" | iex
+```
+
+> [!WARNING]
+> Sustituye `TU_USUARIO` por el nombre de usuario/organización real del repositorio en GitHub antes de compartir esta URL. Verifica siempre la URL del script antes de ejecutarlo con `irm | iex`.
+
+---
+
+### 3. Ejecución local del script `.ps1`
+
+```powershell
+# Desde PowerShell 7 elevado:
+pwsh.exe -ExecutionPolicy Bypass -File ".\Win10UP2Win11advisor.ps1"
+
+# Desde Windows PowerShell 5.1 elevado:
+powershell.exe -ExecutionPolicy Bypass -File ".\Win10UP2Win11advisor.ps1"
+
+# Forzar modo GUI o CLI directamente:
+pwsh.exe -ExecutionPolicy Bypass -File ".\Win10UP2Win11advisor.ps1" -ModoUI GUI
+pwsh.exe -ExecutionPolicy Bypass -File ".\Win10UP2Win11advisor.ps1" -ModoUI CLI
+```
+
+---
+
+## Ciclo automático completo
+
+Tanto en GUI como en CLI, el **ciclo automático completo** realiza en un solo paso:
+
+1. **Escaneo** del canal `WindowsUpdateClient/Operational` (hasta 500 eventos, últimos 90 días)
+2. **Análisis** de logs `Panther` / `Rollback` (con fallback automático a `C:\Windows\Panther`)
+3. **Diagnóstico** automático con detección de causa, código de error y nivel de confianza
+4. **Exportación** de todos los reportes a la carpeta de salida en el Escritorio
+
+---
+
+## Carpeta de reportes (sin `.zip`)
+
+Los reportes se guardan en el **Escritorio del usuario actual**, con esta estructura:
+
+```
+C:\Users\<Usuario>\Desktop\Win10UP2Win11advisor_Reports\
+  └── DD-MM-AAAA-Scan-HH-MM-SS\
+        ├── Resumen_Diagnostico.txt
+        ├── Eventos_WindowsUpdateClient_Operational.txt
+        ├── Panther_setuperr.txt       (si existe)
+        ├── Panther_setupact.txt       (si existe)
+        └── Rollback_Logs.txt          (si existe)
+```
+
+Ejemplo de carpeta real:
+```
+C:\Users\Usuario\Desktop\Win10UP2Win11advisor_Reports\30-11-2026-Scan-12-43-00\
+```
+
+> [!NOTE]
+> Los reportes **no se comprimen en `.zip`**. Cada escaneo crea una subcarpeta nueva con fecha y hora para mantener el historial de análisis.
+
+---
+
+## Interfaz GUI (Modo Visual)
+
+Ventana de tema oscuro moderno con:
+
+- **Barra superior** con badge de estado Admin/motor, ruta de destino y botones de acción
+- **Navegación lateral**: Resumen y diagnóstico · WindowsUpdateClient · Logs Panther y Rollback · Carpeta de reportes
+- **Banner de diagnóstico** con causa detectada y nivel de confianza (ej. `Confianza: Alta (92%)`)
+- **Tabla de eventos** con badges de severidad coloreados (rojo = Error, ámbar = Advertencia, azul = Información)
+- **Inspector de eventos** con detalle completo del evento seleccionado
+- **Visor de logs Panther/Rollback** con líneas coloreadas por severidad y filtros en tiempo real
+
+---
+
+## Interfaz CLI (Modo Consola)
+
+Menú interactivo con las siguientes opciones:
+
+```
+  1. Escanear WindowsUpdateClient Operational
+  2. Analizar Panther / Rollback (fallback C:\Windows\Panther)
+  3. Ciclo automático completo (Escanear + Analizar + Reportes)
+  4. Filtrar por código (ej. 0xC1900101) o driver
+  5. Generar reportes en carpeta de salida
+  0. Salir
+```
+
+---
+
+## Compilar el ejecutable `.exe` (desarrolladores)
+
+Si modificas el script `.ps1` y necesitas recompilar el ejecutable:
+
+```powershell
+# Desde PowerShell (elevado):
+.\Build-Exe.ps1
+```
+
+El script `Build-Exe.ps1`:
+- Instala `ps2exe` automáticamente desde PSGallery si no está disponible
+- Compila `Win10UP2Win11advisor.ps1` → `Win10UP2Win11advisor.exe` con manifest UAC integrado
+- El `.exe` resultante solicita elevación de Administrador al ejecutarse
+
+---
+
+## Precauciones de seguridad
+
+> [!CAUTION]
+> - **Verifica siempre la URL** antes de ejecutar cualquier script con `irm | iex`. Descarga y revisa el `.ps1` primero si tienes dudas.
+> - El ejecutable requiere privilegios de **Administrador** porque los logs de Windows Update y el canal de eventos `WindowsUpdateClient/Operational` son accesibles solo con permisos elevados.
+> - Esta herramienta **no envía datos a ningún servidor externo**. Todo el análisis es local.
+> - No modifica el Registro de Windows ni ningún archivo del sistema.
+
+---
+
+## Estructura del repositorio
+
+```
+Win10UP2Win11advisor/
+├── Win10UP2Win11advisor.ps1    ← Script principal autocontenido
+├── Win10UP2Win11advisor.exe    ← Ejecutable compilado listo para usar
+├── Build-Exe.ps1               ← Script de compilación del .exe
+└── README.md                   ← Esta documentación
+```
+
+---
+
+## Códigos de error habituales detectados
+
+| Código | Significado habitual |
+|--------|----------------------|
+| `0xC1900101` | Fallo de driver/controlador durante la actualización |
+| `0xC1900101-0x20004` | Fallo en fase SAFE_OS — driver incompatible |
+| `0xC1900101-0x30018` | Fallo en fase FIRST_BOOT — driver incompatible |
+| `0xC1900101-0x4001E` | Fallo en fase SECOND_BOOT |
+| `0xC1900208` | Bloqueo de compatibilidad de hardware |
+| `0x80070070` | Espacio insuficiente en disco |
+| `0x8007042B` | Error durante la instalación (proceso terminado inesperadamente) |
+
+---
+
+*Win10UP2Win11advisor — Herramienta de diagnóstico de actualización. Solo lectura. Sin telemetría.*
