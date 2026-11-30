@@ -35,6 +35,8 @@ $fv = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.Functi
 if (-not $cat -or -not $fc -or -not $fv) { Write-Host 'FAIL: biblioteca de códigos no existe'; $fallos++ }
 else {
     . ([scriptblock]::Create($cat.Extent.Text)); . ([scriptblock]::Create($fv.Extent.Text)); . ([scriptblock]::Create($fc.Extent.Text))
+    $script:INDICE_CODIGOS = $null
+    Set-StrictMode -Version Latest
     $a = Get-ContextoCodigoError '0xc1900101'; $b = Get-ContextoCodigoError '0xDEADBEEF'; $c = Get-ContextoCodigoError '0x00020017'
     if ($a.Conocido -and $a.Motivo -and -not $b.Conocido -and $b.Motivo -and $c.Conocido) { Write-Host 'OK   biblioteca de códigos (conocido, desconocido y normalización)' } else { Write-Host 'FAIL biblioteca de códigos'; $fallos++ }
     $vals = $script:CATALOGO_CODIGOS.Keys | ForEach-Object { ConvertTo-ValorCodigo $_ }

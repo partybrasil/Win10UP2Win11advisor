@@ -588,6 +588,8 @@ $script:CATALOGO_CODIGOS = @{
     '0x00000154' = @('Pantallazo UNEXPECTED_STORE_EXCEPTION', 'Excepción en el almacén de memoria; suele ser disco o antivirus. Revise el disco y el software de seguridad.')
 }
 
+$script:INDICE_CODIGOS = $null
+
 function ConvertTo-ValorCodigo {
     param([string]$Codigo)
     $h = ($Codigo.Trim() -replace '^0[xX]', '')
