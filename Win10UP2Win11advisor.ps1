@@ -847,6 +847,115 @@ function Start-ModoCLI {
 # ============================================================
 # REGIÓN: INTERFAZ GRÁFICA (GUI — WPF, tema oscuro moderno)
 # ============================================================
+function Import-XamlVentana {
+    param([string]$Xaml)
+    if ([string]::IsNullOrWhiteSpace($Xaml)) {
+        throw 'El XAML de la interfaz está vacío o no se pudo leer (¿script/.exe desactualizado?).'
+    }
+    $sr = New-Object System.IO.StringReader($Xaml)
+    $xr = [System.Xml.XmlReader]::Create($sr)
+    try { return [System.Windows.Markup.XamlReader]::Load($xr) }
+    finally { $xr.Close(); $sr.Close() }
+}
+
+function Invoke-TareaConProgreso {
+    # Ejecuta $Script en un runspace en segundo plano y muestra un diálogo modal con barra de
+    # progreso que bloquea la ventana propietaria hasta terminar. La UI no se congela.
+    # $Script recibe $Progreso (hashtable sincronizada con Pct 0-100 y Texto) y devuelve el resultado.
+    param(
+        $Owner,
+        [string]$Titulo = 'Procesando...',
+        [Parameter(Mandatory)][string]$Script,
+        [hashtable]$Variables = @{},
+        [string[]]$Funciones = @()
+    )
+
+    [string]$xamlProgreso = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="460" Height="170" WindowStyle="None" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="#1E1E2E" BorderBrush="#89B4FA" BorderThickness="1">
+    <Grid Margin="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <TextBlock x:Name="txtTituloProgreso" Grid.Row="0" Foreground="#89B4FA" FontSize="16"
+                   FontWeight="Bold" Margin="0,0,0,14"/>
+        <ProgressBar x:Name="pbProgreso" Grid.Row="1" Height="14" Minimum="0" Maximum="100"
+                     Foreground="#89B4FA" Background="#313244" BorderThickness="0"/>
+        <Grid Grid.Row="2" Margin="0,10,0,0">
+            <TextBlock x:Name="txtPasoProgreso" Foreground="#CDD6F4" FontSize="12"
+                       TextTrimming="CharacterEllipsis" HorizontalAlignment="Left" Width="340"/>
+            <TextBlock x:Name="txtPctProgreso" Foreground="#BAC2DE" FontSize="12" HorizontalAlignment="Right"/>
+        </Grid>
+    </Grid>
+</Window>
+'@
+
+    $progreso = [hashtable]::Synchronized(@{ Pct = 0; Texto = 'Iniciando...' })
+
+    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($f in $Funciones) {
+        $def = (Get-Command -Name $f -CommandType Function).Definition
+        $iss.Commands.Add([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new($f, $def))
+    }
+    $iss.Variables.Add([System.Management.Automation.Runspaces.SessionStateVariableEntry]::new('Progreso', $progreso, $null))
+    foreach ($k in $Variables.Keys) {
+        $iss.Variables.Add([System.Management.Automation.Runspaces.SessionStateVariableEntry]::new($k, $Variables[$k], $null))
+    }
+
+    $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
+    $rs.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript($Script)
+
+    $dlg = Import-XamlVentana -Xaml $xamlProgreso
+    if ($Owner) { $dlg.Owner = $Owner }
+    $txtTit = $dlg.FindName('txtTituloProgreso')
+    $pb     = $dlg.FindName('pbProgreso')
+    $txtPas = $dlg.FindName('txtPasoProgreso')
+    $txtPct = $dlg.FindName('txtPctProgreso')
+    $txtTit.Text = $Titulo
+
+    $ctx = @{ Terminado = $false; Handle = $null }
+    $dlg.Add_Closing({ param($s, $e) if (-not $ctx.Terminado) { $e.Cancel = $true } }.GetNewClosure())
+
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $timer.Add_Tick({
+        $pb.Value      = [double]$progreso.Pct
+        $txtPas.Text   = [string]$progreso.Texto
+        $txtPct.Text   = "$([int]$progreso.Pct)%"
+        if ($ctx.Handle.IsCompleted) {
+            $timer.Stop()
+            $ctx.Terminado = $true
+            $dlg.Close()
+        }
+    }.GetNewClosure())
+
+    $salida = @{ Resultado = $null; Error = $null }
+    try {
+        $ctx.Handle = $ps.BeginInvoke()
+        $timer.Start()
+        $dlg.ShowDialog() | Out-Null
+        try {
+            $r = $ps.EndInvoke($ctx.Handle)
+            $salida.Resultado = if ($r -and $r.Count -gt 0) { $r[$r.Count - 1] } else { $null }
+        } catch {
+            $salida.Error = $_.Exception.Message
+        }
+    } finally {
+        $timer.Stop()
+        $ps.Dispose()
+        $rs.Dispose()
+    }
+    return $salida
+}
+
 function Start-ModoGUI {
     # Cargar ensamblados WPF
     Add-Type -AssemblyName PresentationFramework
@@ -1249,8 +1358,23 @@ function Start-ModoGUI {
 
                     <!-- Visor de líneas coloreadas -->
                     <Border Grid.Row="2" Background="#11111B" BorderBrush="#313244" BorderThickness="0,0,0,1" Margin="0">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
-                            <ItemsControl x:Name="icLineasLog" Padding="0,4">
+                        <ItemsControl x:Name="icLineasLog" Margin="0,4"
+                                      VirtualizingStackPanel.IsVirtualizing="True"
+                                      VirtualizingStackPanel.VirtualizationMode="Recycling"
+                                      ScrollViewer.CanContentScroll="True">
+                                <ItemsControl.Template>
+                                    <ControlTemplate TargetType="ItemsControl">
+                                        <ScrollViewer Focusable="False" CanContentScroll="True"
+                                                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+                                            <ItemsPresenter/>
+                                        </ScrollViewer>
+                                    </ControlTemplate>
+                                </ItemsControl.Template>
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <VirtualizingStackPanel/>
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Grid x:Name="rowLinea" Margin="0,0,0,1" Background="Transparent">
@@ -1285,8 +1409,7 @@ function Start-ModoGUI {
                                         </DataTemplate.Triggers>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </ScrollViewer>
+                        </ItemsControl>
                     </Border>
 
                     <!-- Barra inferior -->
@@ -1329,7 +1452,7 @@ function Start-ModoGUI {
 
     # Cargar ventana XAML usando Parse() con string directo
     try {
-        $ventana = [Windows.Markup.XamlReader]::Parse($xamlPrincipal)
+        $ventana = Import-XamlVentana -Xaml $xamlPrincipal
     } catch {
         [System.Windows.Forms.MessageBox]::Show(
             "Error al cargar la interfaz gráfica: $($_.Exception.Message)`n`nSe iniciará el modo CLI.",
@@ -1386,6 +1509,7 @@ function Start-ModoGUI {
 
     # ---- Variables de estado GUI ----
     $script:LogPantherCargado = $null
+    $script:CacheFallback = @{}
     $script:TabActiva = 'setuperr'
 
     # ---- Función: actualizar diagnóstico en banner ----
@@ -1467,47 +1591,83 @@ function Start-ModoGUI {
         $icLineasLog.ItemsSource = $coleccion
     }
 
+    # ---- Tareas pesadas: se ejecutan en segundo plano con diálogo modal de progreso ----
+    $funcionesTarea = @('New-RutaReporte','Get-RutaReporteRelativa','Invoke-EscaneoEventos','Get-RutaLogActiva',
+                        'Read-LogPantherStreaming','Invoke-AnalisisPantherRollback','Invoke-DiagnosticoRollback','Export-Reportes')
+    $variablesTarea = {
+        param($eventos)
+        @{
+            NOMBRE_APP = $script:NOMBRE_APP; VERSION_APP = $script:VERSION_APP; TITULO_APP = $script:TITULO_APP
+            RUTAS_PANTHER = $script:RUTAS_PANTHER; RUTAS_ROLLBACK = $script:RUTAS_ROLLBACK
+            PATRONES_ROLLBACK = $script:PATRONES_ROLLBACK
+            MotorPS = $script:MotorPS; EsFallback51 = $script:EsFallback51
+            RutaReporteActual = $script:RutaReporteActual; DiagnosticoActual = $script:DiagnosticoActual
+            DatosEventos = $eventos
+            DatosLineasLog = [System.Collections.Generic.List[PSObject]]::new()
+        }
+    }
+
+    $scriptCiclo = @'
+$Progreso.Pct = 5;  $Progreso.Texto = 'Escaneando eventos de Windows Update...'
+Invoke-EscaneoEventos | Out-Null
+$Progreso.Pct = 35; $Progreso.Texto = 'Analizando logs Panther y Rollback...'
+$info = Invoke-AnalisisPantherRollback
+$Progreso.Pct = 60; $Progreso.Texto = 'Ejecutando diagnóstico automático...'
+$diag = Invoke-DiagnosticoRollback -Eventos $script:DatosEventos -LineasSetupErr $info.LineasSetupErr -LineasSetupAct $info.LineasSetupAct -LineasRollback $info.LineasRollback
+$Progreso.Pct = 75; $Progreso.Texto = 'Generando reportes...'
+Export-Reportes -RutaDestino $RutaReporteActual | Out-Null
+$Progreso.Pct = 100; $Progreso.Texto = 'Completado'
+@{ Eventos = $script:DatosEventos; Info = $info; Diag = $diag }
+'@
+
+    $scriptPanther = @'
+$Progreso.Pct = 10; $Progreso.Texto = 'Leyendo logs Panther y Rollback...'
+$info = Invoke-AnalisisPantherRollback
+$Progreso.Pct = 100; $Progreso.Texto = 'Completado'
+@{ Info = $info }
+'@
+
+    $scriptReportes = @'
+$Progreso.Pct = 10; $Progreso.Texto = 'Generando reportes...'
+Export-Reportes -RutaDestino $RutaReporteActual | Out-Null
+$Progreso.Pct = 100; $Progreso.Texto = 'Completado'
+@{ Ok = $true }
+'@
+
+    $mostrarErrorTarea = {
+        param([string]$mensaje)
+        [System.Windows.MessageBox]::Show("La operación falló: $mensaje", "Error — $script:NOMBRE_APP", 'OK', 'Error') | Out-Null
+    }
+
+    $aplicarInfoLog = {
+        param($infoLog)
+        $script:LogPantherCargado = $infoLog
+        $script:DatosLineasLog.Clear()
+        foreach ($l in $infoLog.LineasSetupErr) { $script:DatosLineasLog.Add($l) }
+        foreach ($l in $infoLog.LineasSetupAct) { $script:DatosLineasLog.Add($l) }
+        foreach ($l in $infoLog.LineasRollback)  { $script:DatosLineasLog.Add($l) }
+    }
+
     # ---- Función: ejecutar ciclo completo ----
     $ejecutarCicloCompleto = {
-        $ventana.IsEnabled = $false
-        $ventana.Title = "Win10UP2Win11advisor — Analizando..."
-
-        try {
-            # Escanear eventos
-            Invoke-EscaneoEventos | Out-Null
-            & $cargarEventosEnLV $script:DatosEventos
-
-            # Analizar Panther
-            $infoLog = Invoke-AnalisisPantherRollback
-            $script:LogPantherCargado = $infoLog
-            $script:DatosLineasLog.Clear()
-            foreach ($l in $infoLog.LineasSetupErr) { $script:DatosLineasLog.Add($l) }
-            foreach ($l in $infoLog.LineasSetupAct) { $script:DatosLineasLog.Add($l) }
-            foreach ($l in $infoLog.LineasRollback)  { $script:DatosLineasLog.Add($l) }
-
-            # Diagnóstico
-            $diag = Invoke-DiagnosticoRollback `
-                -Eventos $script:DatosEventos `
-                -LineasSetupErr $infoLog.LineasSetupErr `
-                -LineasSetupAct $infoLog.LineasSetupAct `
-                -LineasRollback $infoLog.LineasRollback
-            & $actualizarBannerDiag $diag
-
-            # Generar reportes
-            Export-Reportes -RutaDestino $script:RutaReporteActual | Out-Null
-
-            # Actualizar visor Panther
-            $lineasActivas = if ($script:TabActiva -eq 'setuperr') { $infoLog.LineasSetupErr }
-                             else { $infoLog.LineasSetupAct }
-            & $cargarLineasPanther $lineasActivas
-
-            # Actualizar carpeta
-            $txtRutaCarpeta.Text = $script:RutaReporteActual
-
-        } finally {
-            $ventana.IsEnabled = $true
-            $ventana.Title = $script:TITULO_APP
+        $vars = & $variablesTarea ([System.Collections.Generic.List[PSObject]]::new())
+        $r = Invoke-TareaConProgreso -Owner $ventana -Titulo 'Analizando actualización...' `
+            -Script $scriptCiclo -Variables $vars -Funciones $funcionesTarea
+        if ($r.Error -or -not $r.Resultado) {
+            & $mostrarErrorTarea $(if ($r.Error) { $r.Error } else { 'sin resultado' })
+            return
         }
+        $res = $r.Resultado
+        $script:DatosEventos.Clear()
+        foreach ($ev in $res.Eventos) { $script:DatosEventos.Add($ev) }
+        & $cargarEventosEnLV $script:DatosEventos
+        & $aplicarInfoLog $res.Info
+        $script:DiagnosticoActual = $res.Diag
+        & $actualizarBannerDiag $res.Diag
+
+        $lineasActivas = if ($script:TabActiva -eq 'setuperr') { $res.Info.LineasSetupErr } else { $res.Info.LineasSetupAct }
+        & $cargarLineasPanther $lineasActivas
+        $txtRutaCarpeta.Text = $script:RutaReporteActual
     }
 
     # ---- Navegación entre paneles ----
@@ -1529,13 +1689,15 @@ function Start-ModoGUI {
     $navPanther.Add_Click({
         & $mostrarPanel 'panther'
         if (-not $script:LogPantherCargado) {
-            $infoLog = Invoke-AnalisisPantherRollback
-            $script:LogPantherCargado = $infoLog
-            $script:DatosLineasLog.Clear()
-            foreach ($l in $infoLog.LineasSetupErr) { $script:DatosLineasLog.Add($l) }
-            foreach ($l in $infoLog.LineasSetupAct) { $script:DatosLineasLog.Add($l) }
-            foreach ($l in $infoLog.LineasRollback)  { $script:DatosLineasLog.Add($l) }
-            & $cargarLineasPanther $infoLog.LineasSetupErr
+            $vars = & $variablesTarea ([System.Collections.Generic.List[PSObject]]::new())
+            $r = Invoke-TareaConProgreso -Owner $ventana -Titulo 'Leyendo logs de Panther...' `
+                -Script $scriptPanther -Variables $vars -Funciones $funcionesTarea
+            if ($r.Error -or -not $r.Resultado) {
+                & $mostrarErrorTarea $(if ($r.Error) { $r.Error } else { 'sin resultado' })
+                return
+            }
+            & $aplicarInfoLog $r.Resultado.Info
+            & $cargarLineasPanther $r.Resultado.Info.LineasSetupErr
         }
     })
     $navCarpeta.Add_Click({
@@ -1559,7 +1721,13 @@ function Start-ModoGUI {
     })
 
     $accionGenerarReportes = {
-        Export-Reportes -RutaDestino $script:RutaReporteActual | Out-Null
+        $vars = & $variablesTarea $script:DatosEventos
+        $r = Invoke-TareaConProgreso -Owner $ventana -Titulo 'Generando reportes...' `
+            -Script $scriptReportes -Variables $vars -Funciones $funcionesTarea
+        if ($r.Error -or -not $r.Resultado) {
+            & $mostrarErrorTarea $(if ($r.Error) { $r.Error } else { 'sin resultado' })
+            return
+        }
         [System.Windows.MessageBox]::Show(
             "Reportes generados correctamente en:`n$script:RutaReporteActual",
             "Reportes generados — $script:NOMBRE_APP",
@@ -1593,10 +1761,19 @@ $($ev.MensajeCompleto)
         }
     })
 
-    # ---- Filtros de eventos (en tiempo real) ----
-    $txtBuscarEventos.Add_TextChanged({ & $filtrarEventos })
-    $cmbSeveridad.Add_SelectionChanged({ & $filtrarEventos })
-    $txtCodigoFiltro.Add_TextChanged({ & $filtrarEventos })
+    # ---- Filtros de eventos (en tiempo real, con retardo para no congelar al teclear) ----
+    $nuevoDebounce = {
+        param([scriptblock]$accion)
+        $t = New-Object System.Windows.Threading.DispatcherTimer
+        $t.Interval = [TimeSpan]::FromMilliseconds(300)
+        $t.Add_Tick({ $t.Stop(); & $accion }.GetNewClosure())
+        return $t
+    }
+    $debounceEventos = & $nuevoDebounce $filtrarEventos
+    $solicitarFiltroEventos = { $debounceEventos.Stop(); $debounceEventos.Start() }
+    $txtBuscarEventos.Add_TextChanged($solicitarFiltroEventos)
+    $cmbSeveridad.Add_SelectionChanged($solicitarFiltroEventos)
+    $txtCodigoFiltro.Add_TextChanged($solicitarFiltroEventos)
 
     # ---- Filtros Panther ----
     $obtenerLineasOrigenPanther = {
@@ -1610,7 +1787,17 @@ $($ev.MensajeCompleto)
             $rutaCompleta = Join-Path $rutaFb $arch
             if (Test-Path $rutaCompleta) {
                 $maxL = if ($script:TabActiva -eq 'setuperr') { 5000 } else { 10000 }
-                return (Read-LogPantherStreaming -RutaArchivo $rutaCompleta -MaxLineas $maxL)
+                if (-not $script:CacheFallback.ContainsKey($rutaCompleta)) {
+                    $scriptLeer = '$Progreso.Pct = 10; $Progreso.Texto = "Leyendo $RutaLog..."; , (Read-LogPantherStreaming -RutaArchivo $RutaLog -MaxLineas $MaxLineas)'
+                    $r = Invoke-TareaConProgreso -Owner $ventana -Titulo 'Leyendo log...' -Script $scriptLeer `
+                        -Variables @{ RutaLog = $rutaCompleta; MaxLineas = $maxL } -Funciones @('Read-LogPantherStreaming')
+                    if ($r.Error -or -not $r.Resultado) {
+                        & $mostrarErrorTarea $(if ($r.Error) { $r.Error } else { 'sin resultado' })
+                        return @()
+                    }
+                    $script:CacheFallback[$rutaCompleta] = $r.Resultado
+                }
+                return $script:CacheFallback[$rutaCompleta]
             }
             return @()
         }
@@ -1625,9 +1812,11 @@ $($ev.MensajeCompleto)
         $lineasActivas = & $obtenerLineasOrigenPanther
         & $cargarLineasPanther $lineasActivas
     }
-    $txtBuscarPanther.Add_TextChanged($filtrarPantherAhora)
-    $cmbGravedad.Add_SelectionChanged($filtrarPantherAhora)
-    $txtCodigoPanther.Add_TextChanged($filtrarPantherAhora)
+    $debouncePanther = & $nuevoDebounce $filtrarPantherAhora
+    $solicitarFiltroPanther = { $debouncePanther.Stop(); $debouncePanther.Start() }
+    $txtBuscarPanther.Add_TextChanged($solicitarFiltroPanther)
+    $cmbGravedad.Add_SelectionChanged($solicitarFiltroPanther)
+    $txtCodigoPanther.Add_TextChanged($solicitarFiltroPanther)
     $tglSoloErrores.Add_Checked($filtrarPantherAhora)
     $tglSoloErrores.Add_Unchecked($filtrarPantherAhora)
     $rbPantherBT.Add_Checked($filtrarPantherAhora)
@@ -1750,7 +1939,7 @@ function Show-PopupSeleccionUI {
 </Window>
 '@
 
-        $popup = [Windows.Markup.XamlReader]::Parse($xamlPopup)
+        $popup = Import-XamlVentana -Xaml $xamlPopup
 
         $txtMotorBadge = $popup.FindName('txtMotorBadge')
         $btnGUI  = $popup.FindName('btnGUI')
