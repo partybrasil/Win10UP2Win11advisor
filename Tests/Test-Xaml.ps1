@@ -31,10 +31,17 @@ if ($r.Error -match 'boom') { Write-Host 'OK   error de la tarea se propaga' } e
 
 $cat = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:CATALOGO_CODIGOS' }, $true)
 $fc = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ContextoCodigoError' }, $true)
-if (-not $cat -or -not $fc) { Write-Host 'FAIL: biblioteca de códigos no existe'; $fallos++ }
+$fv = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'ConvertTo-ValorCodigo' }, $true)
+if (-not $cat -or -not $fc -or -not $fv) { Write-Host 'FAIL: biblioteca de códigos no existe'; $fallos++ }
 else {
-    . ([scriptblock]::Create($cat.Extent.Text)); . ([scriptblock]::Create($fc.Extent.Text))
-    $a = Get-ContextoCodigoError '0xc1900101'; $b = Get-ContextoCodigoError '0xDEADBEEF'
-    if ($a.Conocido -and $a.Motivo -and -not $b.Conocido -and $b.Motivo) { Write-Host 'OK   biblioteca de códigos (conocido y desconocido)' } else { Write-Host 'FAIL biblioteca de códigos'; $fallos++ }
+    . ([scriptblock]::Create($cat.Extent.Text)); . ([scriptblock]::Create($fv.Extent.Text)); . ([scriptblock]::Create($fc.Extent.Text))
+    $script:INDICE_CODIGOS = $null
+    Set-StrictMode -Version Latest
+    $a = Get-ContextoCodigoError '0xc1900101'; $b = Get-ContextoCodigoError '0xDEADBEEF'; $c = Get-ContextoCodigoError '0x00020017'
+    if ($a.Conocido -and $a.Motivo -and -not $b.Conocido -and $b.Motivo -and $c.Conocido) { Write-Host 'OK   biblioteca de códigos (conocido, desconocido y normalización)' } else { Write-Host 'FAIL biblioteca de códigos'; $fallos++ }
+    $vals = $script:CATALOGO_CODIGOS.Keys | ForEach-Object { ConvertTo-ValorCodigo $_ }
+    $malos = @($script:CATALOGO_CODIGOS.Keys | Where-Object { $null -eq (ConvertTo-ValorCodigo $_) })
+    $incompletos = @($script:CATALOGO_CODIGOS.GetEnumerator() | Where-Object { $_.Value.Count -ne 2 -or -not $_.Value[0] -or -not $_.Value[1] })
+    if (@($vals | Select-Object -Unique).Count -eq $script:CATALOGO_CODIGOS.Count -and -not $malos -and -not $incompletos) { Write-Host "OK   catálogo consistente ($($script:CATALOGO_CODIGOS.Count) códigos, sin duplicados)" } else { Write-Host 'FAIL catálogo: duplicados, claves no válidas o entradas incompletas'; $fallos++ }
 }
 exit $fallos
