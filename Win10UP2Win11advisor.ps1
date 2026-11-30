@@ -1667,11 +1667,18 @@ function Start-ModoGUI {
         }
 
         $codigos = @()
-        if ($diag -and $diag.CodigosDetectados) { $codigos = @($diag.CodigosDetectados) }
-        $codigoPrincipal = if ($diag -and $diag.CodigoError -and "$($diag.CodigoError)" -notmatch '^0x0+$') { "$($diag.CodigoError)" }
-                           else { @($codigos | Where-Object { "$_" -notmatch '^0x0+$' } | Select-Object -First 1)[0] }
+        if ($diag -and $diag.CodigosDetectados) { $codigos = @("$(@($diag.CodigosDetectados) -join ',')" -split '[,\s]+' | Where-Object { $_ }) }
+        $codigoPrincipal = $null
+        if ($diag -and $diag.CodigoError) {
+            $m = @("$($diag.CodigoError)" -split '[,\s]+' | Where-Object { $_ -match '^0x' -and $_ -notmatch '^0x0+$' })
+            if ($m.Count) { $codigoPrincipal = $m[0] }
+        }
+        if (-not $codigoPrincipal) {
+            $m = @($codigos | Where-Object { "$_" -notmatch '^0x0+$' })
+            if ($m.Count) { $codigoPrincipal = $m[0] }
+        }
         $txtKpiCodigo.Text = if ($codigoPrincipal) { $codigoPrincipal } else { '—' }
-        $txtCodigosDetectados.Text = if ($codigos.Count) { $codigos -join '  ' } else { '—' }
+        $txtCodigosDetectados.Text = if ($codigos.Count) { (($codigos | Select-Object -First 12) -join '  ') + $(if ($codigos.Count -gt 12) { "  … (+$($codigos.Count - 12))" }) } else { '—' }
 
         $items = [System.Collections.Generic.List[PSObject]]::new()
         if ($diag -and $diag.CategoriasDetectadas) {
