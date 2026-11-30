@@ -353,6 +353,61 @@ function Invoke-AnalisisPantherRollback {
 }
 
 # ============================================================
+# REGIÓN: BIBLIOTECA DE CONTEXTO DE CÓDIGOS DE ERROR
+# ============================================================
+$script:CATALOGO_CODIGOS = @{
+    '0xC1900101' = @('Fallo genérico de driver durante la actualización', 'Un controlador incompatible o corrupto provocó el rollback. Actualice o desinstale drivers (gráfica, almacenamiento, red) y desconecte periféricos USB.')
+    '0xC1900200' = @('Equipo no cumple requisitos mínimos', 'El hardware no cumple los requisitos de Windows 11 (RAM, TPM, Secure Boot, CPU). Revise con PC Health Check.')
+    '0xC1900208' = @('Aplicación incompatible', 'Una aplicación instalada bloquea la actualización. Desinstale el software señalado en el informe de compatibilidad.')
+    '0xC1900204' = @('Fallo de migración', 'El método de migración no es válido. Use el asistente de instalación o un ISO oficial.')
+    '0xC1900209' = @('Software incompatible bloquea la actualización', 'Antivirus o utilidades antiguas impiden continuar. Desinstálelas temporalmente y reintente.')
+    '0xC190010E' = @('Operación de instalación cancelada', 'El proceso de instalación fue interrumpido o falló la verificación posterior.')
+    '0xC1900107' = @('Limpieza de instalación anterior pendiente', 'Quedó una operación pendiente. Reinicie y ejecute la limpieza de disco (archivos de instalación previos).')
+    '0xC1900130' = @('Fallo de conexión con el servicio de actualización', 'Problema de red o de acceso a la carpeta de instalación. Reintente con conexión estable.')
+    '0xC1900223' = @('No se pudo descargar el contenido', 'Problema de red, DNS o proxy que impide llegar a los servidores de Windows Update.')
+    '0xC1900400' = @('No se pudo acceder al medio o archivos de instalación', 'Archivos de instalación corruptos o inaccesibles. Vuelva a descargar el ISO o el asistente.')
+    '0x800F0922' = @('Fallo de la actualización (espacio o red)', 'Partición reservada del sistema llena o fallo de VPN/red. Libere espacio en la partición reservada del sistema.')
+    '0x800F0923' = @('Controlador o aplicación incompatible', 'Un driver o programa incompatible impide la actualización. Revise los logs de compatibilidad.')
+    '0x800F081F' = @('No se encuentran archivos de origen de componentes', 'Almacén de componentes dañado. Ejecute DISM /Online /Cleanup-Image /RestoreHealth y sfc /scannow.')
+    '0x800F0831' = @('Falta paquete previo en el almacén de componentes', 'Falta una actualización acumulativa previa. Instale las actualizaciones pendientes anteriores.')
+    '0x80070002' = @('Archivo no encontrado', 'Falta un archivo requerido o la caché de Windows Update está dañada. Reinicie los servicios wuauserv/bits y limpie SoftwareDistribution.')
+    '0x80070003' = @('Ruta no encontrada', 'Ruta de archivos de actualización inexistente o dañada. Limpie la caché de Windows Update.')
+    '0x80070005' = @('Acceso denegado', 'Permisos insuficientes o un antivirus bloquea archivos. Ejecute como administrador y revise el antivirus.')
+    '0x8007000D' = @('Datos no válidos', 'Archivos de actualización corruptos. Limpie SoftwareDistribution y reintente.')
+    '0x80070057' = @('Parámetro incorrecto', 'Configuración o datos de actualización inválidos. Suele resolverse reparando componentes con DISM.')
+    '0x80070070' = @('Espacio en disco insuficiente', 'No hay espacio libre suficiente. Libere al menos 20 GB en la unidad del sistema.')
+    '0x80070490' = @('Elemento no encontrado en el almacén de componentes', 'Almacén de servicio (CBS) dañado. Ejecute DISM /RestoreHealth y sfc /scannow.')
+    '0x80070BC2' = @('Reinicio pendiente', 'Hay un reinicio pendiente que impide continuar. Reinicie el equipo y reintente.')
+    '0x80072EE7' = @('No se puede resolver el nombre del servidor', 'Fallo de DNS o conectividad: no se alcanzaron los servidores de actualización. Revise red, DNS, proxy y firewall.')
+    '0x80072EFE' = @('Conexión interrumpida', 'La conexión con el servidor se cortó durante la descarga. Revise red/proxy y reintente.')
+    '0x80072EE2' = @('Tiempo de espera agotado', 'Los servidores de actualización no respondieron a tiempo. Revise red, VPN o proxy.')
+    '0x80073712' = @('Archivo de componente dañado o ausente', 'Almacén de componentes dañado. Ejecute DISM /RestoreHealth y sfc /scannow.')
+    '0x800705B4' = @('Tiempo de espera de la operación', 'El servicio tardó demasiado. Suele deberse a servicios de actualización bloqueados o disco lento.')
+    '0x80240017' = @('Actualización no aplicable', 'La actualización no es aplicable a este equipo o faltan requisitos previos.')
+    '0x8024402C' = @('Error de nombre o proxy en Windows Update', 'Configuración de proxy/DNS incorrecta que impide contactar con el servicio.')
+    '0x80240034' = @('Fallo de descarga de la actualización', 'Descarga corrupta o interrumpida. Limpie SoftwareDistribution y reintente.')
+    '0x8007001F' = @('Dispositivo no funciona correctamente', 'Un dispositivo o driver falló durante la instalación. Revise controladores recientes.')
+    '0x80004005' = @('Error no especificado', 'Fallo genérico. Revise el contexto del log (permisos, antivirus, archivos bloqueados).')
+    '0x8031004A' = @('Problema con BitLocker / cifrado de unidad', 'El cifrado de la unidad interfiere. Suspenda BitLocker antes de actualizar.')
+    '0x0000007E' = @('Pantallazo azul: excepción no controlada (SYSTEM_THREAD_EXCEPTION_NOT_HANDLED)', 'Un driver del sistema provocó un BSOD durante la actualización. Identifique el driver en el log.')
+    '0xC0000225' = @('Elemento no encontrado en el arranque', 'Problema de arranque/BCD. Revise el cargador de arranque y el modo UEFI.')
+    '0x00000000' = @('Sin error (código nulo)', 'Operación correcta; no indica causa del fallo.')
+}
+
+function Get-ContextoCodigoError {
+    param([string]$Codigo)
+    if (-not $Codigo) { return $null }
+    $norm = $Codigo.Trim()
+    foreach ($k in $script:CATALOGO_CODIGOS.Keys) {
+        if ($k -ieq $norm) {
+            $v = $script:CATALOGO_CODIGOS[$k]
+            return [pscustomobject]@{ Codigo = $norm; Nombre = $v[0]; Motivo = $v[1]; Conocido = $true }
+        }
+    }
+    [pscustomobject]@{ Codigo = $norm; Nombre = 'Código sin descripción en la biblioteca'; Motivo = 'Busque el código en el log (setuperr.log / setupact.log) y en la documentación de Microsoft para más contexto.'; Conocido = $false }
+}
+
+# ============================================================
 # REGIÓN: MOTOR DE DIAGNÓSTICO AUTOMÁTICO
 # ============================================================
 function Invoke-DiagnosticoRollback {
@@ -1254,7 +1309,7 @@ function Start-ModoGUI {
                                                Foreground="#BAC2DE" FontSize="12" TextWrapping="Wrap"/>
                                     <TextBlock Text="Códigos de error detectados" Foreground="#89B4FA" FontSize="13" FontWeight="SemiBold" Margin="0,14,0,6"/>
                                     <TextBlock x:Name="txtCodigosDetectados" Text="—" Foreground="#F9E2AF" FontSize="12"
-                                               FontFamily="Consolas" TextWrapping="Wrap"/>
+                                               TextWrapping="Wrap"/>
                                 </StackPanel>
                             </Border>
                         </Grid>
@@ -1603,7 +1658,7 @@ function Start-ModoGUI {
     $panelPanther     = $ventana.FindName('panelPanther')
     $panelCarpeta     = $ventana.FindName('panelCarpeta')
     $panelEventos     = $ventana.FindName('panelEventos')
-    foreach ($n in 'txtKpiEventos','txtKpiEventosSub','txtKpiErrores','txtKpiLogs','txtKpiCodigo','txtCodigosDetectados','icCategorias','txtCategoriasVacio','icEventosCriticos','txtSinErroresEventos','txtRecomendaciones','txtFuentes','btnVerEventos') {
+    foreach ($n in 'txtKpiEventos','txtKpiEventosSub','txtKpiErrores','txtKpiLogs','txtKpiCodigo','txtKpiCodigoSub','txtCodigosDetectados','icCategorias','txtCategoriasVacio','icEventosCriticos','txtSinErroresEventos','txtRecomendaciones','txtFuentes','btnVerEventos') {
         Set-Variable -Name $n -Value $ventana.FindName($n)
     }
     $txtDiagTitulo    = $ventana.FindName('txtDiagTitulo')
@@ -1678,7 +1733,13 @@ function Start-ModoGUI {
             if ($m.Count) { $codigoPrincipal = $m[0] }
         }
         $txtKpiCodigo.Text = if ($codigoPrincipal) { $codigoPrincipal } else { '—' }
-        $txtCodigosDetectados.Text = if ($codigos.Count) { (($codigos | Select-Object -First 12) -join '  ') + $(if ($codigos.Count -gt 12) { "  … (+$($codigos.Count - 12))" }) } else { '—' }
+        $ctxPrincipal = Get-ContextoCodigoError $codigoPrincipal
+        $txtKpiCodigoSub.Text = if ($ctxPrincipal) { $ctxPrincipal.Nombre } else { 'más frecuente' }
+        $lineasCod = foreach ($c in ($codigos | Where-Object { $_ -notmatch '^0x0+$' } | Select-Object -Unique -First 8)) {
+            $x = Get-ContextoCodigoError $c
+            "$c — $($x.Nombre)`n   $($x.Motivo)"
+        }
+        $txtCodigosDetectados.Text = if ($lineasCod) { @($lineasCod) -join "`n" } else { '—' }
 
         $items = [System.Collections.Generic.List[PSObject]]::new()
         if ($diag -and $diag.CategoriasDetectadas) {
@@ -1701,7 +1762,8 @@ function Start-ModoGUI {
         if ($eventos.Count -gt 0 -and -not $recientes.Count) { $txtSinErroresEventos.Text = 'No hay errores ni eventos críticos.' }
 
         if ($diag) {
-            $txtRecomendaciones.Text = "1. Revise la causa principal indicada arriba ($($diag.CausaPrincipal)).`n2. Consulte los eventos críticos y los logs de Panther/Rollback para el detalle.`n3. Genere los reportes para compartirlos o guardarlos."
+            $motivo = if ($ctxPrincipal -and $ctxPrincipal.Conocido) { "`n2. Motivo del código ${codigoPrincipal}: $($ctxPrincipal.Motivo)" } else { "`n2. Consulte los eventos críticos y los logs de Panther/Rollback para el detalle." }
+            $txtRecomendaciones.Text = "1. Causa principal: $($diag.CausaPrincipal).$motivo`n3. Genere los reportes para compartirlos o guardarlos."
         }
         $txtFuentes.Text = "Eventos: Microsoft-Windows-WindowsUpdateClient`nLogs: Panther / Rollback`nReportes: $($script:RutaReporteActual)"
     }

@@ -28,4 +28,13 @@ $r = Invoke-TareaConProgreso -Titulo 'test' -Funciones @('Get-Doble') -Variables
 if (-not $r.Error -and $r.Resultado.V -eq '21x2:42') { Write-Host 'OK   tarea en segundo plano devuelve resultado' } else { Write-Host "FAIL tarea: $($r.Error) / $($r.Resultado.V)"; $fallos++ }
 $r = Invoke-TareaConProgreso -Titulo 'test' -Script 'throw "boom"'
 if ($r.Error -match 'boom') { Write-Host 'OK   error de la tarea se propaga' } else { Write-Host "FAIL error no propagado: $($r.Error)"; $fallos++ }
+
+$cat = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:CATALOGO_CODIGOS' }, $true)
+$fc = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ContextoCodigoError' }, $true)
+if (-not $cat -or -not $fc) { Write-Host 'FAIL: biblioteca de códigos no existe'; $fallos++ }
+else {
+    . ([scriptblock]::Create($cat.Extent.Text)); . ([scriptblock]::Create($fc.Extent.Text))
+    $a = Get-ContextoCodigoError '0xc1900101'; $b = Get-ContextoCodigoError '0xDEADBEEF'
+    if ($a.Conocido -and $a.Motivo -and -not $b.Conocido -and $b.Motivo) { Write-Host 'OK   biblioteca de códigos (conocido y desconocido)' } else { Write-Host 'FAIL biblioteca de códigos'; $fallos++ }
+}
 exit $fallos
