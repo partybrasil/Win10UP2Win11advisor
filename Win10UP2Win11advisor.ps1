@@ -874,7 +874,7 @@ function Invoke-TareaConProgreso {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Width="460" Height="170" WindowStyle="None" ResizeMode="NoResize"
-        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Topmost="True"
         Background="#1E1E2E" BorderBrush="#89B4FA" BorderThickness="1">
     <Grid Margin="24">
         <Grid.RowDefinitions>
@@ -914,7 +914,8 @@ function Invoke-TareaConProgreso {
     [void]$ps.AddScript($Script)
 
     $dlg = Import-XamlVentana -Xaml $xamlProgreso
-    if ($Owner) { $dlg.Owner = $Owner }
+    if ($Owner) { $dlg.Owner = $Owner } else { $dlg.WindowStartupLocation = 'CenterScreen' }
+    $dlg.Add_ContentRendered({ param($s, $e) $s.Activate() | Out-Null })
     $txtTit = $dlg.FindName('txtTituloProgreso')
     $pb     = $dlg.FindName('pbProgreso')
     $txtPas = $dlg.FindName('txtPasoProgreso')
