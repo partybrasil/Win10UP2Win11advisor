@@ -43,5 +43,38 @@ else {
     $malos = @($script:CATALOGO_CODIGOS.Keys | Where-Object { $null -eq (ConvertTo-ValorCodigo $_) })
     $incompletos = @($script:CATALOGO_CODIGOS.GetEnumerator() | Where-Object { $_.Value.Count -ne 2 -or -not $_.Value[0] -or -not $_.Value[1] })
     if (@($vals | Select-Object -Unique).Count -eq $script:CATALOGO_CODIGOS.Count -and -not $malos -and -not $incompletos) { Write-Host "OK   catálogo consistente ($($script:CATALOGO_CODIGOS.Count) códigos, sin duplicados)" } else { Write-Host 'FAIL catálogo: duplicados, claves no válidas o entradas incompletas'; $fallos++ }
+}
+# Informe HTML unificado: JSON embebido válido, conteos correctos y sintaxis JS correcta
+$fj = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'ConvertTo-JsonTexto' }, $true)
+$fh = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-ReporteHtml' }, $true)
+if (-not $fj -or -not $fh) { Write-Host 'FAIL: New-ReporteHtml no existe'; $fallos++ }
+else {
+    . ([scriptblock]::Create($fj.Extent.Text)); . ([scriptblock]::Create($fh.Extent.Text))
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("html-test-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    $script:NOMBRE_APP = 'App'; $script:VERSION_APP = '1'; $script:MotorPS = 'test'; $script:EsFallback51 = $false
+    $script:DiagnosticoActual = [pscustomobject]@{ CausaPrincipal = 'Driver "x" </script>'; Descripcion = 'd'; CodigoError = '0xC1900101'; NivelConfianza = 'Alta (90%)'; PorcentajeConf = 90
+        CodigosDetectados = '0xC1900101, 0x80070070'; CategoriasDetectadas = @{ 'Driver' = 5; 'Disco' = 2 }; FechaAnalisis = Get-Date }
+    $script:DatosEventos = [System.Collections.Generic.List[PSObject]]::new()
+    $script:DatosEventos.Add([pscustomobject]@{ HoraStr = '01/02/2025 10:00:00'; IDEvento = 20; Nivel = 'Error'; Proveedor = 'P'; CodigoError = '0xc1900101'; MensajeCompleto = "linea1`r`nlinea2 </script> `"q`" \ `t" })
+    $mk = { param($t, $s, $c) [pscustomobject]@{ NumLinea = 1; Texto = $t; Severidad = $s; CodigoError = $c } }
+    $info = [pscustomobject]@{ LineasSetupErr = @(& $mk 'err 0x00020017 </script>' 'Error' '0x00020017'); LineasSetupAct = @(& $mk 'ok' 'Información' ''); LineasRollback = @(); RutaPanther = 'C:\x'; EsFallback = $true }
+    $script:INDICE_CODIGOS = $null
+    $rh = New-ReporteHtml -RutaDestino $tmp -Fecha (Get-Date) -InfoLog $info -ArchivosTxt @('a.txt')
+    $txt = [IO.File]::ReadAllText($rh, [Text.Encoding]::UTF8)
+    $m = [regex]::Match($txt, '(?s)<script type="application/json" id="datos">(.*?)</script>')
+    try {
+        $d = $m.Groups[1].Value | ConvertFrom-Json
+        $ok = $d.eventos.Count -eq 1 -and $d.logs.Count -eq 2 -and $d.eventos[0][4] -eq '0xC1900101' -and $d.logs[0][3] -eq '0x00020017' -and $d.eventos[0][5] -like '*</script>*' -and ($d.codigos | Where-Object { $_[0] -eq '0x80070070' })
+        if ($ok -and $txt -notmatch '__DATOS__|__TITULO__') { Write-Host 'OK   informe HTML: datos embebidos válidos (escape de </script>, códigos normalizados)' } else { Write-Host 'FAIL informe HTML: datos incorrectos'; $fallos++ }
+    } catch { Write-Host "FAIL informe HTML: JSON inválido: $($_.Exception.Message)"; $fallos++ }
+    $node = Get-Command node -ErrorAction SilentlyContinue
+    if ($node) {
+        $js = [regex]::Match($txt, '(?s)<script>(.*?)</script></body>').Groups[1].Value
+        $jsf = Join-Path $tmp 'i.js'; [IO.File]::WriteAllText($jsf, $js)
+        & node --check $jsf 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { Write-Host 'OK   informe HTML: sintaxis JavaScript válida' } else { Write-Host 'FAIL informe HTML: error de sintaxis JS'; $fallos++ }
+    }
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 exit $fallos

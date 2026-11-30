@@ -720,6 +720,294 @@ function Invoke-DiagnosticoRollback {
 # ============================================================
 # REGIÓN: GENERACIÓN DE REPORTES
 # ============================================================
+function ConvertTo-JsonTexto {
+    param($Valor)
+    if ($null -eq $Valor) { return 'null' }
+    $s = ([string]$Valor).Replace('\', '\\').Replace('"', '\"').Replace("`r", '').Replace("`n", '\n').Replace("`t", '\t').Replace('<', '\u003c')
+    $s = $s.Replace([string][char]0x2028, '\u2028').Replace([string][char]0x2029, '\u2029')
+    if ($s -match '[\x00-\x1f]') {
+        $s = [regex]::Replace($s, '[\x00-\x1f]', { param($m) '\u{0:x4}' -f [int][char]$m.Value.Chars(0) })
+    }
+    '"' + $s + '"'
+}
+
+function New-ReporteHtml {
+    param(
+        [string]$RutaDestino,
+        [datetime]$Fecha,
+        $InfoLog,
+        [string[]]$ArchivosTxt = @()
+    )
+
+    $canon = @{}
+    $normalizar = {
+        param([string]$c)
+        if (-not $c) { return '' }
+        if (-not $canon.ContainsKey($c)) {
+            $v = ConvertTo-ValorCodigo $c
+            $canon[$c] = if ($null -ne $v) { '0x{0:X8}' -f $v } else { $c.ToUpper() }
+        }
+        $canon[$c]
+    }
+    $conteoEv = @{}; $conteoLog = @{}
+
+    # Eventos: [hora, id, nivel, proveedor, codigo, mensaje]
+    $bEv = [System.Text.StringBuilder]::new(); $sep = ''
+    foreach ($ev in $script:DatosEventos) {
+        $c = & $normalizar ([string]$ev.CodigoError)
+        if ($c) { $conteoEv[$c] = 1 + [int]$conteoEv[$c] }
+        $msg = [string]$ev.MensajeCompleto
+        if ($msg.Length -gt 4000) { $msg = $msg.Substring(0, 4000) + '…' }
+        [void]$bEv.Append($sep).Append('[').Append((ConvertTo-JsonTexto $ev.HoraStr)).Append(',').Append([int]$ev.IDEvento).Append(',')
+        [void]$bEv.Append((ConvertTo-JsonTexto $ev.Nivel)).Append(',').Append((ConvertTo-JsonTexto $ev.Proveedor)).Append(',')
+        [void]$bEv.Append((ConvertTo-JsonTexto $c)).Append(',').Append((ConvertTo-JsonTexto $msg)).Append(']')
+        $sep = ','
+    }
+
+    # Líneas de log: [indiceArchivo, nLinea, severidad, codigo, texto]
+    $grupos = @(
+        @{ N = 'setuperr.log'; L = $InfoLog.LineasSetupErr },
+        @{ N = 'setupact.log'; L = $InfoLog.LineasSetupAct },
+        @{ N = 'Rollback';     L = $InfoLog.LineasRollback }
+    )
+    $bLog = [System.Text.StringBuilder]::new(); $sep = ''
+    $nombresLog = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt $grupos.Count; $i++) {
+        $nombresLog.Add((ConvertTo-JsonTexto $grupos[$i].N))
+        foreach ($l in $grupos[$i].L) {
+            $c = & $normalizar ([string]$l.CodigoError)
+            if ($c) { $conteoLog[$c] = 1 + [int]$conteoLog[$c] }
+            $t = [string]$l.Texto
+            if ($t.Length -gt 2000) { $t = $t.Substring(0, 2000) + '…' }
+            [void]$bLog.Append($sep).Append('[').Append($i).Append(',').Append([int]$l.NumLinea).Append(',').Append((ConvertTo-JsonTexto $l.Severidad)).Append(',')
+            [void]$bLog.Append((ConvertTo-JsonTexto $c)).Append(',').Append((ConvertTo-JsonTexto $t)).Append(']')
+            $sep = ','
+        }
+    }
+
+    # Códigos: [codigo, nombre, motivo, conocido, nEventos, nLogs]
+    $todos = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($k in $conteoEv.Keys)  { [void]$todos.Add($k) }
+    foreach ($k in $conteoLog.Keys) { [void]$todos.Add($k) }
+    $diag = $script:DiagnosticoActual
+    if ($diag) {
+        foreach ($m in [regex]::Matches(([string]$diag.CodigosDetectados + ' ' + [string]$diag.CodigoError), '0x[0-9A-Fa-f]{4,8}')) {
+            [void]$todos.Add((& $normalizar $m.Value))
+        }
+    }
+    $filasCod = foreach ($c in $todos) {
+        $ctx = Get-ContextoCodigoError $c
+        [pscustomobject]@{ C = $c; Ctx = $ctx; E = [int]$conteoEv[$c]; L = [int]$conteoLog[$c] }
+    }
+    $bCod = [System.Text.StringBuilder]::new(); $sep = ''
+    foreach ($f in ($filasCod | Sort-Object { $_.E + $_.L } -Descending)) {
+        [void]$bCod.Append($sep).Append('[').Append((ConvertTo-JsonTexto $f.C)).Append(',').Append((ConvertTo-JsonTexto $f.Ctx.Nombre)).Append(',')
+        [void]$bCod.Append((ConvertTo-JsonTexto $f.Ctx.Motivo)).Append(',').Append($(if ($f.Ctx.Conocido) { 1 } else { 0 })).Append(',').Append($f.E).Append(',').Append($f.L).Append(']')
+        $sep = ','
+    }
+
+    # Diagnóstico y categorías
+    $jDiag = 'null'; $bCat = [System.Text.StringBuilder]::new(); $sep = ''
+    if ($diag) {
+        $jDiag = '{"causa":' + (ConvertTo-JsonTexto $diag.CausaPrincipal) + ',"desc":' + (ConvertTo-JsonTexto $diag.Descripcion) +
+                 ',"codigo":' + (ConvertTo-JsonTexto $diag.CodigoError) + ',"conf":' + (ConvertTo-JsonTexto $diag.NivelConfianza) +
+                 ',"pct":' + [int]$diag.PorcentajeConf + ',"fecha":' + (ConvertTo-JsonTexto $diag.FechaAnalisis.ToString('dd/MM/yyyy HH:mm:ss')) + '}'
+        if ($diag.CategoriasDetectadas) {
+            foreach ($cat in ($diag.CategoriasDetectadas.GetEnumerator() | Sort-Object Value -Descending)) {
+                [void]$bCat.Append($sep).Append('[').Append((ConvertTo-JsonTexto $cat.Key)).Append(',').Append([int]$cat.Value).Append(']')
+                $sep = ','
+            }
+        }
+    }
+
+    $bArch = ($ArchivosTxt | ForEach-Object { ConvertTo-JsonTexto $_ }) -join ','
+    $rutaPanther = if ($InfoLog.RutaPanther) { [string]$InfoLog.RutaPanther } else { '' }
+    $meta = '{"app":' + (ConvertTo-JsonTexto $script:NOMBRE_APP) + ',"version":' + (ConvertTo-JsonTexto $script:VERSION_APP) +
+            ',"motor":' + (ConvertTo-JsonTexto ($script:MotorPS + $(if ($script:EsFallback51) { ' (fallback 5.1)' } else { '' }))) +
+            ',"fecha":' + (ConvertTo-JsonTexto $Fecha.ToString('dd/MM/yyyy HH:mm:ss')) + ',"ruta":' + (ConvertTo-JsonTexto $RutaDestino) +
+            ',"panther":' + (ConvertTo-JsonTexto $rutaPanther) + ',"fallback":' + $(if ($InfoLog.EsFallback) { 'true' } else { 'false' }) + '}'
+
+    $json = '{"meta":' + $meta + ',"diag":' + $jDiag + ',"cats":[' + $bCat.ToString() + '],"archivos":[' + $bArch + '],"logFiles":[' + ($nombresLog -join ',') +
+            '],"codigos":[' + $bCod.ToString() + '],"eventos":[' + $bEv.ToString() + '],"logs":[' + $bLog.ToString() + ']}'
+
+    $plantilla = @'
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITULO__</title>
+<style>
+:root{--bg:#f3f4f6;--card:#fff;--tx:#1f2937;--mut:#6b7280;--bd:#e5e7eb;--ac:#2563eb;--hd:#111827;--row:#f9fafb}
+@media(prefers-color-scheme:dark){:root{--bg:#11111b;--card:#1e1e2e;--tx:#cdd6f4;--mut:#9399b2;--bd:#313244;--ac:#89b4fa;--hd:#181825;--row:#252536}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 Segoe UI,system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{background:var(--hd);color:#fff;padding:16px 24px}header h1{margin:0;font-size:20px}header p{margin:4px 0 0;color:#cbd5e1;font-size:12px}
+nav{display:flex;gap:4px;padding:0 24px;background:var(--hd);position:sticky;top:0;z-index:5;flex-wrap:wrap}
+nav button{background:none;border:0;color:#cbd5e1;padding:10px 16px;cursor:pointer;font:inherit;border-bottom:3px solid transparent}
+nav button.on{color:#fff;border-color:var(--ac)}nav button:hover{color:#fff}
+main{padding:20px 24px;max-width:1500px;margin:auto}section{display:none}section.on{display:block}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:16px;margin-bottom:16px}
+.card h2{margin:0 0 12px;font-size:15px}.grid{display:grid;gap:16px}.g4{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}.g2{grid-template-columns:repeat(auto-fit,minmax(380px,1fr))}
+.kpi .v{font-size:30px;font-weight:700}.kpi .t{color:var(--mut);font-size:11px;letter-spacing:.05em;text-transform:uppercase}.kpi .s{color:var(--mut);font-size:12px}
+.kpi.clic{cursor:pointer}.kpi.clic:hover{border-color:var(--ac)}
+.banner{border-left:6px solid #e11d48}.banner h2{font-size:20px;margin:0 0 6px}.mut{color:var(--mut)}
+.barra{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:12px}.barra .n{width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.barra .b{flex:1;background:var(--row);border-radius:4px;height:16px;overflow:hidden}.barra .b i{display:block;height:100%;background:var(--ac)}
+.barra .x{width:44px;text-align:right}.barra.clic{cursor:pointer}.barra.clic:hover .n{color:var(--ac)}
+.apilada{display:flex;height:20px;border-radius:4px;overflow:hidden;background:var(--row)}.apilada i{display:block;height:100%}
+.leyenda{display:flex;flex-wrap:wrap;gap:10px;font-size:12px;margin:6px 0 12px}.leyenda b{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}
+.cols{display:flex;align-items:flex-end;gap:2px;height:120px;border-bottom:1px solid var(--bd)}.cols i{flex:1;background:var(--ac);min-width:2px;border-radius:2px 2px 0 0}
+.cols i.err{background:#f97316}.ejes{display:flex;justify-content:space-between;font-size:11px;color:var(--mut)}
+.filtros{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
+input,select{background:var(--card);color:var(--tx);border:1px solid var(--bd);border-radius:6px;padding:6px 8px;font:inherit}input[type=search]{min-width:260px}
+button.btn{background:var(--ac);color:#fff;border:0;border-radius:6px;padding:7px 12px;cursor:pointer;font:inherit}button.btn.sec{background:var(--row);color:var(--tx);border:1px solid var(--bd)}
+table{width:100%;border-collapse:collapse;font-size:12.5px}th{text-align:left;color:var(--mut);font-weight:600;padding:6px 8px;border-bottom:2px solid var(--bd);position:sticky;top:42px;background:var(--card)}
+td{padding:5px 8px;border-bottom:1px solid var(--bd);vertical-align:top}tr:nth-child(even) td{background:var(--row)}
+td.msg{max-width:760px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}td.msg.open{white-space:pre-wrap;word-break:break-word}
+td.mono{font-family:Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.badge{color:#fff;border-radius:10px;padding:1px 8px;font-size:11px;white-space:nowrap}
+.chip{background:var(--row);border:1px solid var(--bd);border-radius:4px;padding:0 6px;font-family:Consolas,monospace;color:var(--ac);text-decoration:none;white-space:nowrap}
+a{color:var(--ac)}.cnt{color:var(--mut);font-size:12px;margin-left:auto}
+.mas{text-align:center;margin:12px}.vacio{color:var(--mut);padding:16px;text-align:center}
+@media print{nav,.filtros,.mas{display:none}section{display:block!important}header{background:none;color:#000}}
+</style></head><body>
+<header><h1 id="tit"></h1><p id="sub"></p></header>
+<nav id="nav"></nav>
+<main>
+<section id="s-resumen"></section>
+<section id="s-eventos"><div class="card">
+<div class="filtros"><input id="evq" type="search" placeholder="Buscar en eventos...">
+<select id="evn"><option value="">Nivel: todos</option></select><select id="evc"><option value="">Código: todos</option></select>
+<select id="evid"><option value="">ID evento: todos</option></select>
+<button class="btn sec" id="evx">Limpiar</button><button class="btn" id="evcsv">Descargar CSV</button><span class="cnt" id="evcount"></span></div>
+<table><thead><tr><th>Hora</th><th>ID</th><th>Nivel</th><th>Código</th><th>Mensaje (clic para expandir)</th></tr></thead><tbody id="evb"></tbody></table>
+<div class="mas"><button class="btn sec" id="evmas">Mostrar más</button></div></div></section>
+<section id="s-logs"><div class="card">
+<div class="filtros"><input id="lq" type="search" placeholder="Buscar en logs...">
+<select id="lf"><option value="">Archivo: todos</option></select><select id="ls"><option value="">Severidad: todas</option></select>
+<select id="lc"><option value="">Código: todos</option></select>
+<button class="btn sec" id="lx">Limpiar</button><button class="btn" id="lcsv">Descargar CSV</button><span class="cnt" id="lcount"></span></div>
+<table><thead><tr><th>Archivo</th><th>Línea</th><th>Severidad</th><th>Código</th><th>Texto</th></tr></thead><tbody id="lb"></tbody></table>
+<div class="mas"><button class="btn sec" id="lmas">Mostrar más</button></div></div></section>
+<section id="s-codigos"><div class="card">
+<div class="filtros"><input id="cq" type="search" placeholder="Buscar código, nombre o motivo..."><label><input type="checkbox" id="csolo"> Solo códigos presentes en los logs/eventos</label><button class="btn sec" id="cx">Limpiar</button><span class="cnt" id="ccount"></span></div>
+<table><thead><tr><th>Código</th><th>Nombre</th><th>Motivo / contexto</th><th>Eventos</th><th>Logs</th><th>Más info</th></tr></thead><tbody id="cb"></tbody></table></div></section>
+<section id="s-archivos"><div class="card"><h2>Archivos del reporte</h2><ul id="arch"></ul><h2>Origen de los datos</h2><p id="orig"></p></div></section>
+</main>
+<script type="application/json" id="datos">__DATOS__</script>
+<script>
+(function(){
+var D=JSON.parse(document.getElementById('datos').textContent),ev=D.eventos,lg=D.logs,cods={};
+D.codigos.forEach(function(c){cods[c[0]]=c;});
+var SEV=['Crítico','Error','Advertencia','Información','Detallado'];
+var COL={'Crítico':'#e11d48','Error':'#f97316','Advertencia':'#eab308','Información':'#3b82f6','Detallado':'#94a3b8'};
+function $(i){return document.getElementById(i);}
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e;}
+function cuenta(a,i){var o={};a.forEach(function(r){o[r[i]]=(o[r[i]]||0)+1;});return o;}
+function opciones(id,vals){var s=$(id);vals.forEach(function(v){var o=el('option',null,v);o.value=v;s.appendChild(o);});}
+function badge(n){var s=el('span','badge',n);s.style.background=COL[n]||'#64748b';return s;}
+function chip(c){if(!c)return document.createTextNode('');var a=el('a','chip',c);a.href='#';if(cods[c])a.title=cods[c][1];a.onclick=function(e){e.preventDefault();irCodigo(c);};return a;}
+function barras(cont,items){var max=1;items.forEach(function(i){if(i[1]>max)max=i[1];});
+ items.forEach(function(i){var d=el('div','barra'+(i[3]?' clic':''));d.appendChild(el('span','n',i[0])).title=i[0];var b=el('span','b'),f=el('i');f.style.width=(100*i[1]/max)+'%';if(i[2])f.style.background=i[2];b.appendChild(f);d.appendChild(b);d.appendChild(el('span','x',i[1]));if(i[3])d.onclick=i[3];cont.appendChild(d);});
+ if(!items.length)cont.appendChild(el('div','vacio','Sin datos'));}
+function apilada(cont,titulo,cu){var t=0;SEV.forEach(function(s){t+=cu[s]||0;});cont.appendChild(el('div','mut',titulo+' ('+t+')'));var a=el('div','apilada');
+ SEV.forEach(function(s){if(cu[s]){var i=el('i');i.style.width=(100*cu[s]/t)+'%';i.style.background=COL[s];i.title=s+': '+cu[s];a.appendChild(i);}});cont.appendChild(a);}
+function csv(nombre,cab,filas){var q=function(v){return '"'+String(v).replace(/"/g,'""')+'"';};
+ var s='\ufeff'+cab.map(q).join(',')+'\r\n'+filas.map(function(r){return r.map(q).join(',');}).join('\r\n');
+ var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([s],{type:'text/csv;charset=utf-8'}));a.download=nombre;a.click();}
+
+var tabs=[['resumen','Resumen'],['eventos','Eventos ('+ev.length+')'],['logs','Logs ('+lg.length+')'],['codigos','Códigos ('+D.codigos.length+')'],['archivos','Archivos']];
+function irA(t){tabs.forEach(function(x){$('s-'+x[0]).className=x[0]===t?'on':'';});[].forEach.call($('nav').children,function(b){b.className=b.dataset.t===t?'on':'';});window.scrollTo(0,0);}
+tabs.forEach(function(x){var b=el('button',null,x[1]);b.dataset.t=x[0];b.onclick=function(){irA(x[0]);};$('nav').appendChild(b);});
+$('tit').textContent=D.meta.app+' — Informe unificado de diagnóstico';
+$('sub').textContent='Generado: '+D.meta.fecha+'  |  Motor: '+D.meta.motor+'  |  v'+D.meta.version+'  |  '+D.meta.ruta;
+document.title=$('tit').textContent;
+
+var cEv=cuenta(ev,2),cLg=cuenta(lg,2);
+var errEv=(cEv['Error']||0)+(cEv['Crítico']||0),errLg=(cLg['Error']||0)+(cLg['Crítico']||0);
+
+function irCodigo(c){$('cq').value=c;$('csolo').checked=false;irA('codigos');pintaCod();}
+function verEv(c){limpiaEv();$('evc').value=c;irA('eventos');pintaEv(true);}
+function verLog(c){limpiaLg();$('lc').value=c;irA('logs');pintaLg(true);}
+
+function resumen(){var r=$('s-resumen'),d=D.diag,c;
+ c=el('div','card banner');
+ if(d){c.appendChild(el('h2',null,d.causa));c.appendChild(el('p',null,d.desc));
+  var p=el('p','mut','Código principal: '+d.codigo+'  |  Confianza: '+d.conf+'  |  Análisis: '+d.fecha);c.appendChild(p);}
+ else{c.appendChild(el('h2',null,'Sin diagnóstico'));c.appendChild(el('p','mut','Ejecute el ciclo automático completo para obtener un diagnóstico.'));}
+ r.appendChild(c);
+ var g=el('div','grid g4');
+ [['Eventos WU',ev.length,'WindowsUpdateClient/Operational','eventos'],['Eventos error/crítico',errEv,'de '+ev.length+' eventos','eventos'],
+  ['Líneas de log con error',errLg,'de '+lg.length+' líneas analizadas','logs'],['Códigos distintos',D.codigos.length,'con contexto en la biblioteca','codigos']].forEach(function(k){
+  var d2=el('div','card kpi clic');d2.appendChild(el('div','t',k[0]));d2.appendChild(el('div','v',k[1]));d2.appendChild(el('div','s',k[2]));d2.onclick=function(){irA(k[3]);};g.appendChild(d2);});
+ r.appendChild(g);
+ var g2=el('div','grid g2');
+ var a=el('div','card');a.appendChild(el('h2',null,'Puntuación por categoría de causa'));barras(a,D.cats.map(function(x){return [x[0],x[1]];}));g2.appendChild(a);
+ a=el('div','card');a.appendChild(el('h2',null,'Severidad'));
+ var lg2=el('div','leyenda');SEV.forEach(function(s){var l=el('span');var b=el('b');b.style.background=COL[s];l.appendChild(b);l.appendChild(document.createTextNode(s));lg2.appendChild(l);});a.appendChild(lg2);
+ apilada(a,'Eventos',cEv);a.appendChild(el('div',null,' '));apilada(a,'Líneas de log',cLg);g2.appendChild(a);
+ a=el('div','card');a.appendChild(el('h2',null,'Eventos en el tiempo (naranja = error/crítico)'));
+ var dia=ev.length&&(function(){var h={};ev.forEach(function(e){h[e[0].substr(0,13)]=1;});return Object.keys(h).length>60;})();
+ var cubos={};ev.forEach(function(e){var k=e[0].substr(6,4)+e[0].substr(3,2)+e[0].substr(0,2)+(dia?'':e[0].substr(11,2));var o=cubos[k]||(cubos[k]={n:0,e:0,t:dia?e[0].substr(0,10):e[0].substr(0,13)+'h'});o.n++;if(e[2]==='Error'||e[2]==='Crítico')o.e++;});
+ var ks=Object.keys(cubos).sort(),mx=1;ks.forEach(function(k){if(cubos[k].n>mx)mx=cubos[k].n;});
+ var cl=el('div','cols');ks.forEach(function(k){var o=cubos[k],i=el('i',o.e?'err':'');i.style.height=(100*o.n/mx)+'%';i.title=o.t+': '+o.n+' eventos ('+o.e+' error/crítico)';cl.appendChild(i);});
+ a.appendChild(ks.length?cl:el('div','vacio','Sin eventos'));if(ks.length){var ej=el('div','ejes');ej.appendChild(el('span',null,cubos[ks[0]].t));ej.appendChild(el('span',null,cubos[ks[ks.length-1]].t));a.appendChild(ej);}g2.appendChild(a);
+ a=el('div','card');a.appendChild(el('h2',null,'Códigos más frecuentes (clic para ver contexto)'));
+ var top=D.codigos.filter(function(x){return x[4]+x[5]>0;}).slice(0,10);barras(a,top.map(function(x){return [x[0]+' · '+x[1],x[4]+x[5],null,function(){irCodigo(x[0]);}];}));g2.appendChild(a);
+ r.appendChild(g2);
+ a=el('div','card');a.appendChild(el('h2',null,'Qué significan los códigos principales'));
+ top.slice(0,6).forEach(function(x){var p=el('p');p.appendChild(chip(x[0]));p.appendChild(document.createTextNode(' '));p.appendChild(el('b',null,x[1]));p.appendChild(el('br'));p.appendChild(el('span','mut',x[2]));a.appendChild(p);});
+ if(!top.length)a.appendChild(el('div','vacio','No se detectaron códigos de error.'));r.appendChild(a);}
+
+var evN=300,lgN=300;
+function filtEv(){var q=$('evq').value.toLowerCase(),n=$('evn').value,c=$('evc').value,i=$('evid').value;
+ return ev.filter(function(r){return(!n||r[2]===n)&&(!c||r[4]===c)&&(!i||String(r[1])===i)&&(!q||(r[5]+' '+r[3]+' '+r[4]).toLowerCase().indexOf(q)>-1);});}
+function pintaEv(reset){if(reset)evN=300;var f=filtEv(),tb=$('evb');tb.innerHTML='';
+ f.slice(0,evN).forEach(function(r){var tr=el('tr');tr.appendChild(el('td',null,r[0]));tr.appendChild(el('td',null,r[1]));var t=el('td');t.appendChild(badge(r[2]));tr.appendChild(t);
+  t=el('td');t.appendChild(chip(r[4]));tr.appendChild(t);t=el('td','msg',r[5]);t.onclick=function(){t.classList.toggle('open');};tr.appendChild(t);tb.appendChild(tr);});
+ $('evcount').textContent=f.length+' de '+ev.length;$('evmas').parentNode.style.display=f.length>evN?'':'none';return f;}
+function limpiaEv(){$('evq').value='';$('evn').value='';$('evc').value='';$('evid').value='';}
+function filtLg(){var q=$('lq').value.toLowerCase(),f=$('lf').value,s=$('ls').value,c=$('lc').value;
+ return lg.filter(function(r){return(f===''||String(r[0])===f)&&(!s||r[2]===s)&&(!c||r[3]===c)&&(!q||r[4].toLowerCase().indexOf(q)>-1);});}
+function pintaLg(reset){if(reset)lgN=300;var f=filtLg(),tb=$('lb');tb.innerHTML='';
+ f.slice(0,lgN).forEach(function(r){var tr=el('tr');tr.appendChild(el('td',null,D.logFiles[r[0]]));tr.appendChild(el('td',null,r[1]));var t=el('td');t.appendChild(badge(r[2]));tr.appendChild(t);
+  t=el('td');t.appendChild(chip(r[3]));tr.appendChild(t);tr.appendChild(el('td','mono',r[4]));tb.appendChild(tr);});
+ $('lcount').textContent=f.length+' de '+lg.length;$('lmas').parentNode.style.display=f.length>lgN?'':'none';return f;}
+function limpiaLg(){$('lq').value='';$('lf').value='';$('ls').value='';$('lc').value='';}
+function pintaCod(){var q=$('cq').value.toLowerCase(),solo=$('csolo').checked,tb=$('cb');tb.innerHTML='';var n=0;
+ D.codigos.forEach(function(x){if(solo&&x[4]+x[5]===0)return;if(q&&(x[0]+' '+x[1]+' '+x[2]).toLowerCase().indexOf(q)<0)return;n++;
+  var tr=el('tr'),t=el('td');t.appendChild(el('span','chip',x[0]));tr.appendChild(t);t=el('td');t.appendChild(el('b',null,x[1]));if(!x[3])t.appendChild(el('div','mut','sin descripción'));tr.appendChild(t);
+  tr.appendChild(el('td',null,x[2]));t=el('td');if(x[4]){var a=el('a',null,x[4]);a.href='#';a.onclick=function(e){e.preventDefault();verEv(x[0]);};t.appendChild(a);}else t.textContent='0';tr.appendChild(t);
+  t=el('td');if(x[5]){var b=el('a',null,x[5]);b.href='#';b.onclick=function(e){e.preventDefault();verLog(x[0]);};t.appendChild(b);}else t.textContent='0';tr.appendChild(t);
+  t=el('td');var m=el('a',null,'Microsoft Learn');m.href='https://learn.microsoft.com/search/?terms='+encodeURIComponent(x[0]);m.target='_blank';m.rel='noopener';t.appendChild(m);tr.appendChild(t);tb.appendChild(tr);});
+ $('ccount').textContent=n+' de '+D.codigos.length;}
+
+opciones('evn',SEV.filter(function(s){return cEv[s];}));
+opciones('evc',D.codigos.filter(function(x){return x[4];}).map(function(x){return x[0];}));
+var ids={};ev.forEach(function(e){ids[e[1]]=1;});opciones('evid',Object.keys(ids).sort(function(a,b){return a-b;}));
+D.logFiles.forEach(function(n,i){var o=el('option',null,n);o.value=String(i);$('lf').appendChild(o);});
+opciones('ls',SEV.filter(function(s){return cLg[s];}));
+opciones('lc',D.codigos.filter(function(x){return x[5];}).map(function(x){return x[0];}));
+['evq','evn','evc','evid'].forEach(function(i){$(i).addEventListener(i==='evq'?'input':'change',function(){pintaEv(true);});});
+['lq','lf','ls','lc'].forEach(function(i){$(i).addEventListener(i==='lq'?'input':'change',function(){pintaLg(true);});});
+$('cq').addEventListener('input',pintaCod);$('csolo').addEventListener('change',pintaCod);$('cx').onclick=function(){$('cq').value='';$('csolo').checked=false;pintaCod();};
+$('evx').onclick=function(){limpiaEv();pintaEv(true);};$('lx').onclick=function(){limpiaLg();pintaLg(true);};
+$('evmas').onclick=function(){evN+=500;pintaEv();};$('lmas').onclick=function(){lgN+=500;pintaLg();};
+$('evcsv').onclick=function(){csv('eventos.csv',['Hora','ID','Nivel','Proveedor','Codigo','Mensaje'],filtEv().map(function(r){return [r[0],r[1],r[2],r[3],r[4],r[5]];}));};
+$('lcsv').onclick=function(){csv('logs.csv',['Archivo','Linea','Severidad','Codigo','Texto'],filtLg().map(function(r){return [D.logFiles[r[0]],r[1],r[2],r[3],r[4]];}));};
+var ul=$('arch');D.archivos.forEach(function(n){var li=el('li'),a=el('a',null,n);a.href=encodeURI(n);li.appendChild(a);ul.appendChild(li);});
+if(!D.archivos.length)ul.appendChild(el('li','mut','Sin archivos de texto adicionales.'));
+$('orig').textContent='Carpeta del reporte: '+D.meta.ruta+(D.meta.panther?'  |  Logs Panther: '+D.meta.panther+(D.meta.fallback?' (ruta de respaldo C:\\Windows\\Panther)':''):'');
+resumen();pintaEv(true);pintaLg(true);pintaCod();irA('resumen');
+})();
+</script></body></html>
+'@
+
+    $titulo = [System.Net.WebUtility]::HtmlEncode("$($script:NOMBRE_APP) — Informe unificado")
+    $html = $plantilla.Replace('__TITULO__', $titulo).Replace('__DATOS__', $json)
+    $ruta = Join-Path $RutaDestino 'Informe_Unificado.html'
+    Set-Content -Path $ruta -Value $html -Encoding UTF8
+    $ruta
+}
+
 function Export-Reportes {
     param([string]$RutaDestino)
 
@@ -837,6 +1125,14 @@ DISTRIBUCIÓN DE CATEGORÍAS DETECTADAS
             Set-Content -Path $rutaRollback -Value $sb4.ToString() -Encoding UTF8
             $archivosGenerados.Add($rutaRollback)
         }
+    }
+
+    $nombresTxt = @($archivosGenerados | ForEach-Object { Split-Path $_ -Leaf })
+    try {
+        $rutaHtml = New-ReporteHtml -RutaDestino $RutaDestino -Fecha $ahora -InfoLog $infoLog -ArchivosTxt $nombresTxt
+        if ($rutaHtml) { $archivosGenerados.Add($rutaHtml) }
+    } catch {
+        Write-Verbose "No se pudo generar el informe HTML: $($_.Exception.Message)"
     }
 
     return $archivosGenerados
@@ -1388,6 +1684,7 @@ function Start-ModoGUI {
                 <!-- Botones de acción -->
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="btnCicloCompleto" Content="▶ Ciclo automático completo" Style="{StaticResource BtnAccion}" Margin="0,0,8,0"/>
+                    <Button x:Name="btnAbrirHtml" Content="🌐 Informe HTML" Style="{StaticResource BtnPrimary}" Margin="0,0,8,0"/>
                     <Button x:Name="btnAbrirCarpeta" Content="📁 Abrir carpeta" Style="{StaticResource BtnPrimary}"/>
                 </StackPanel>
             </Grid>
@@ -1859,6 +2156,7 @@ function Start-ModoGUI {
     $txtDestino       = $ventana.FindName('txtDestino')
     $btnCicloCompleto = $ventana.FindName('btnCicloCompleto')
     $btnAbrirCarpeta  = $ventana.FindName('btnAbrirCarpeta')
+    $btnAbrirHtml     = $ventana.FindName('btnAbrirHtml')
     $navResumen       = $ventana.FindName('navResumen')
     $navEventos       = $ventana.FindName('navEventos')
     $navPanther       = $ventana.FindName('navPanther')
@@ -2049,13 +2347,15 @@ function Start-ModoGUI {
 
     # ---- Tareas pesadas: se ejecutan en segundo plano con diálogo modal de progreso ----
     $funcionesTarea = @('New-RutaReporte','Get-RutaReporteRelativa','Invoke-EscaneoEventos','Get-RutaLogActiva',
-                        'Read-LogPantherStreaming','Invoke-AnalisisPantherRollback','Invoke-DiagnosticoRollback','Export-Reportes')
+                        'Read-LogPantherStreaming','Invoke-AnalisisPantherRollback','Invoke-DiagnosticoRollback','Export-Reportes',
+                        'ConvertTo-JsonTexto','ConvertTo-ValorCodigo','Get-ContextoCodigoError','New-ReporteHtml')
     $variablesTarea = {
         param($eventos)
         @{
             NOMBRE_APP = $script:NOMBRE_APP; VERSION_APP = $script:VERSION_APP; TITULO_APP = $script:TITULO_APP
             RUTAS_PANTHER = $script:RUTAS_PANTHER; RUTAS_ROLLBACK = $script:RUTAS_ROLLBACK
             PATRONES_ROLLBACK = $script:PATRONES_ROLLBACK
+            CATALOGO_CODIGOS = $script:CATALOGO_CODIGOS; INDICE_CODIGOS = $null
             MotorPS = $script:MotorPS; EsFallback51 = $script:EsFallback51
             RutaReporteActual = $script:RutaReporteActual; DiagnosticoActual = $script:DiagnosticoActual
             DatosEventos = $eventos
@@ -2172,6 +2472,14 @@ $Progreso.Pct = 100; $Progreso.Texto = 'Completado'
     $btnAbrirCarpeta.Add_Click({
         if ($script:RutaReporteActual -and (Test-Path $script:RutaReporteActual)) {
             Start-Process 'explorer.exe' -ArgumentList $script:RutaReporteActual
+        }
+    })
+    $btnAbrirHtml.Add_Click({
+        $html = if ($script:RutaReporteActual) { Join-Path $script:RutaReporteActual 'Informe_Unificado.html' }
+        if ($html -and (Test-Path $html)) {
+            Start-Process $html
+        } else {
+            [System.Windows.MessageBox]::Show("Aún no hay informe HTML. Ejecute el ciclo automático o 'Generar reportes'.", $script:NOMBRE_APP, 'OK', 'Information') | Out-Null
         }
     })
     $btnAbrirCarpetaPanel.Add_Click({
