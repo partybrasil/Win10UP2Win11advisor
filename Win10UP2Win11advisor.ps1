@@ -361,7 +361,7 @@ $script:CATALOGO_CODIGOS = @{
     '0xC1900208' = @('Aplicación incompatible', 'Una aplicación instalada bloquea la actualización. Desinstale el software señalado en el informe de compatibilidad.')
     '0xC1900204' = @('Fallo de migración', 'El método de migración no es válido. Use el asistente de instalación o un ISO oficial.')
     '0xC1900209' = @('Software incompatible bloquea la actualización', 'Antivirus o utilidades antiguas impiden continuar. Desinstálelas temporalmente y reintente.')
-    '0xC190010E' = @('Operación de instalación cancelada', 'El proceso de instalación fue interrumpido o falló la verificación posterior.')
+    '0xC190010E' = @('Se requiere aceptar los términos de licencia (EULA)', 'La instalación necesita que se acepten los términos de licencia. En instalaciones automatizadas use la opción /EULA accept.')
     '0xC1900107' = @('Limpieza de instalación anterior pendiente', 'Quedó una operación pendiente. Reinicie y ejecute la limpieza de disco (archivos de instalación previos).')
     '0xC1900130' = @('Fallo de conexión con el servicio de actualización', 'Problema de red o de acceso a la carpeta de instalación. Reintente con conexión estable.')
     '0xC1900223' = @('No se pudo descargar el contenido', 'Problema de red, DNS o proxy que impide llegar a los servidores de Windows Update.')
@@ -1717,7 +1717,8 @@ function Start-ModoGUI {
 
         $info = $script:LogPantherCargado
         if ($info) {
-            $nLog = @($info.LineasSetupErr).Count + @($info.LineasSetupAct).Count + @($info.LineasRollback).Count
+            $conErr = @(@($info.LineasSetupErr) + @($info.LineasSetupAct) + @($info.LineasRollback) | Where-Object { $_ -and $_.Severidad -in 'Error','Crítico' })
+            $nLog = $conErr.Count
             $txtKpiLogs.Text = "$nLog"
         }
 
