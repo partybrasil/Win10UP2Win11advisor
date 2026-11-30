@@ -859,8 +859,8 @@ function Start-ModoGUI {
     $rutaRel = Get-RutaReporteRelativa
     $badgeMotor = "$($script:MotorPS)$(if($script:EsFallback51){' (fallback 5.1)'})"
 
-    # ---- XAML de la ventana principal ----
-    [xml]$xamlPrincipal = @"
+    # ---- XAML de la ventana principal (here-string literal @' '@ para no expandir $Windows) ----
+    [string]$xamlPrincipal = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Win10UP2Win11advisor - Asistente de Diagnóstico de Actualización"
@@ -1325,11 +1325,11 @@ function Start-ModoGUI {
         </Grid>
     </Grid>
 </Window>
-"@
+'@
 
-    # Cargar ventana XAML usando Parse() para evitar ambigüedad de sobrecargas en Load()
+    # Cargar ventana XAML usando Parse() con string directo
     try {
-        $ventana = [Windows.Markup.XamlReader]::Parse($xamlPrincipal.OuterXml)
+        $ventana = [Windows.Markup.XamlReader]::Parse($xamlPrincipal)
     } catch {
         [System.Windows.Forms.MessageBox]::Show(
             "Error al cargar la interfaz gráfica: $($_.Exception.Message)`n`nSe iniciará el modo CLI.",
@@ -1661,7 +1661,7 @@ function Show-PopupSeleccionUI {
         Add-Type -AssemblyName PresentationFramework
         Add-Type -AssemblyName PresentationCore
 
-        [xml]$xamlPopup = @"
+        [string]$xamlPopup = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Win10UP2Win11advisor — Seleccionar modo"
@@ -1748,9 +1748,9 @@ function Show-PopupSeleccionUI {
                    Foreground="#45475A" FontSize="10" HorizontalAlignment="Center" Margin="0,12,0,0"/>
     </Grid>
 </Window>
-"@
+'@
 
-        $popup = [Windows.Markup.XamlReader]::Parse($xamlPopup.OuterXml)
+        $popup = [Windows.Markup.XamlReader]::Parse($xamlPopup)
 
         $txtMotorBadge = $popup.FindName('txtMotorBadge')
         $btnGUI  = $popup.FindName('btnGUI')
@@ -1758,7 +1758,7 @@ function Show-PopupSeleccionUI {
 
         $txtMotorBadge.Text = "⬤  Admin · $($script:MotorPS)$(if($script:EsFallback51){' (fallback 5.1)'})"
 
-        $eleccion = $null
+        $script:EleccionUI = $null
 
         $btnGUI.Add_Click({
             $script:EleccionUI = 'GUI'
