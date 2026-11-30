@@ -1,7 +1,7 @@
 # Win10UP2Win11advisor
 
 > **Asistente de Diagnóstico de Actualización Windows 10 → Windows 11**
-> Versión 1.0.0 · Solo lectura · Sin envío de datos · Sin telemetría
+> Versión 1.0.1 · Solo lectura · Sin envío de datos · Sin telemetría
 
 ---
 
@@ -53,11 +53,11 @@ El ejecutable:
 Desde una consola PowerShell **elevada** (Ejecutar como administrador):
 
 ```powershell
-irm "https://raw.githubusercontent.com/TU_USUARIO/Win10UP2Win11advisor/main/Win10UP2Win11advisor.ps1" | iex
+irm "https://raw.githubusercontent.com/partybrasil/Win10UP2Win11advisor/master/Win10UP2Win11advisor.ps1" | iex
 ```
 
 > [!WARNING]
-> Sustituye `TU_USUARIO` por el nombre de usuario/organización real del repositorio en GitHub antes de compartir esta URL. Verifica siempre la URL del script antes de ejecutarlo con `irm | iex`.
+> Verifica siempre la URL del script antes de ejecutarlo con `irm | iex`.
 
 ---
 

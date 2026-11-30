@@ -1030,7 +1030,7 @@ function Start-ModoGUI {
             <Border Grid.Column="0" Background="#181825" BorderBrush="#313244" BorderThickness="0,0,1,0">
                 <StackPanel Margin="0,12,0,0">
                     <TextBlock Text="VISTAS" Foreground="#6C7086" FontSize="10" FontWeight="Bold"
-                               Margin="16,0,0,8" LetterSpacing="2"/>
+                               Margin="16,0,0,8"/>
                     <Button x:Name="navResumen" Content="📊  Resumen y diagnóstico" Style="{StaticResource NavItem}"/>
                     <Button x:Name="navEventos" Content="🔔  WindowsUpdateClient" Style="{StaticResource NavItem}"/>
                     <Button x:Name="navPanther" Content="📄  Logs Panther y Rollback" Style="{StaticResource NavItem}"/>
@@ -1327,10 +1327,9 @@ function Start-ModoGUI {
 </Window>
 "@
 
-    # Cargar ventana XAML
-    $lector = [System.Xml.XmlNodeReader]::new($xamlPrincipal)
+    # Cargar ventana XAML usando Parse() para evitar ambigüedad de sobrecargas en Load()
     try {
-        $ventana = [Windows.Markup.XamlReader]::Load($lector)
+        $ventana = [Windows.Markup.XamlReader]::Parse($xamlPrincipal.OuterXml)
     } catch {
         [System.Windows.Forms.MessageBox]::Show(
             "Error al cargar la interfaz gráfica: $($_.Exception.Message)`n`nSe iniciará el modo CLI.",
@@ -1751,8 +1750,7 @@ function Show-PopupSeleccionUI {
 </Window>
 "@
 
-        $lectorP = [System.Xml.XmlNodeReader]::new($xamlPopup)
-        $popup   = [Windows.Markup.XamlReader]::Load($lectorP)
+        $popup = [Windows.Markup.XamlReader]::Parse($xamlPopup.OuterXml)
 
         $txtMotorBadge = $popup.FindName('txtMotorBadge')
         $btnGUI  = $popup.FindName('btnGUI')
