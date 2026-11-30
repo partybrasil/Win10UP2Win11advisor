@@ -1151,38 +1151,164 @@ function Start-ModoGUI {
             <!-- ─── ÁREA DE CONTENIDO ─── -->
             <Grid Grid.Column="1">
 
-                <!-- ══ PANEL: RESUMEN Y DIAGNÓSTICO ══ -->
-                <Grid x:Name="panelResumen" Visibility="Visible">
+                <!-- ══ PANEL: RESUMEN Y DIAGNÓSTICO (DASHBOARD) ══ -->
+                <ScrollViewer x:Name="panelResumen" Visibility="Visible" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="12">
+
+                        <!-- Banner de diagnóstico -->
+                        <Border x:Name="bannerDiag" Background="#2D1A44" BorderBrush="#CBA6F7"
+                                BorderThickness="0,0,0,2" Padding="16,12" CornerRadius="6">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock x:Name="txtDiagTitulo" Text="Sin análisis todavía"
+                                               Foreground="#CBA6F7" FontSize="15" FontWeight="Bold"/>
+                                    <TextBlock x:Name="txtDiagDesc" Text="Pulse «Ciclo automático completo» para analizar eventos y logs de la actualización."
+                                               Foreground="#BAC2DE" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <Border Grid.Column="1" VerticalAlignment="Center" Margin="12,0,0,0"
+                                        Background="#3D2B5A" CornerRadius="4" Padding="10,4">
+                                    <TextBlock x:Name="txtDiagConfianza" Text="Sin análisis"
+                                               Foreground="#CBA6F7" FontSize="12" FontWeight="Bold"/>
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <!-- Tarjetas KPI -->
+                        <Grid Margin="0,10,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Background="#181825" BorderBrush="#313244" BorderThickness="1" CornerRadius="6" Padding="14,10" Margin="0,0,8,0">
+                                <StackPanel>
+                                    <TextBlock Text="EVENTOS WINDOWS UPDATE" Foreground="#6C7086" FontSize="10" FontWeight="Bold"/>
+                                    <TextBlock x:Name="txtKpiEventos" Text="—" Foreground="#89B4FA" FontSize="26" FontWeight="Bold"/>
+                                    <TextBlock x:Name="txtKpiEventosSub" Text="últimos 90 días" Foreground="#6C7086" FontSize="11"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="1" Background="#181825" BorderBrush="#313244" BorderThickness="1" CornerRadius="6" Padding="14,10" Margin="0,0,8,0">
+                                <StackPanel>
+                                    <TextBlock Text="ERRORES / CRÍTICOS" Foreground="#6C7086" FontSize="10" FontWeight="Bold"/>
+                                    <TextBlock x:Name="txtKpiErrores" Text="—" Foreground="#F38BA8" FontSize="26" FontWeight="Bold"/>
+                                    <TextBlock x:Name="txtKpiErroresSub" Text="en eventos" Foreground="#6C7086" FontSize="11"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="2" Background="#181825" BorderBrush="#313244" BorderThickness="1" CornerRadius="6" Padding="14,10" Margin="0,0,8,0">
+                                <StackPanel>
+                                    <TextBlock Text="LÍNEAS DE LOG CON ERROR" Foreground="#6C7086" FontSize="10" FontWeight="Bold"/>
+                                    <TextBlock x:Name="txtKpiLogs" Text="—" Foreground="#FAB387" FontSize="26" FontWeight="Bold"/>
+                                    <TextBlock x:Name="txtKpiLogsSub" Text="Panther y Rollback" Foreground="#6C7086" FontSize="11"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="3" Background="#181825" BorderBrush="#313244" BorderThickness="1" CornerRadius="6" Padding="14,10">
+                                <StackPanel>
+                                    <TextBlock Text="CÓDIGO DE ERROR PRINCIPAL" Foreground="#6C7086" FontSize="10" FontWeight="Bold"/>
+                                    <TextBlock x:Name="txtKpiCodigo" Text="—" Foreground="#F9E2AF" FontSize="22" FontWeight="Bold" FontFamily="Consolas"/>
+                                    <TextBlock x:Name="txtKpiCodigoSub" Text="más frecuente" Foreground="#6C7086" FontSize="11"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Categorías + recomendaciones -->
+                        <Grid Margin="0,10,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Background="#181825" BorderBrush="#313244" BorderThickness="1" CornerRadius="6" Padding="14,10" Margin="0,0,8,0">
+                                <StackPanel>
+                                    <TextBlock Text="Causas probables (puntuación)" Foreground="#89B4FA" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                    <TextBlock x:Name="txtCategoriasVacio" Text="Sin datos. Ejecute el ciclo automático." Foreground="#6C7086" FontSize="12"/>
+                                    <ItemsControl x:Name="icCategorias">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="0,0,0,8">
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto"/>
+                                                        <RowDefinition Height="Auto"/>
+                                                    </Grid.RowDefinitions>
+                                                    <Grid Grid.Row="0">
+                                                        <TextBlock Text="{Binding Nombre}" Foreground="#CDD6F4" FontSize="12"/>
+                                                        <TextBlock Text="{Binding Etiqueta}" Foreground="#BAC2DE" FontSize="12" HorizontalAlignment="Right"/>
+                                                    </Grid>
+                                                    <Border Grid.Row="1" Height="8" Background="#313244" CornerRadius="4" Margin="0,3,0,0">
+                                                        <Border Height="8" CornerRadius="4" Background="#CBA6F7"
+                                                                HorizontalAlignment="Left" Width="{Binding Ancho}"/>
+                                                    </Border>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="1" Background="#181825" BorderBrush="#313244" BorderThickness="1" CornerRadius="6" Padding="14,10">
+                                <StackPanel>
+                                    <TextBlock Text="Qué hacer ahora" Foreground="#A6E3A1" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                    <TextBlock x:Name="txtRecomendaciones" Text="Se mostrarán recomendaciones según la causa detectada."
+                                               Foreground="#BAC2DE" FontSize="12" TextWrapping="Wrap"/>
+                                    <TextBlock Text="Códigos de error detectados" Foreground="#89B4FA" FontSize="13" FontWeight="SemiBold" Margin="0,14,0,6"/>
+                                    <TextBlock x:Name="txtCodigosDetectados" Text="—" Foreground="#F9E2AF" FontSize="12"
+                                               FontFamily="Consolas" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Eventos críticos recientes -->
+                        <Border Background="#181825" BorderBrush="#313244" BorderThickness="1" CornerRadius="6" Padding="14,10" Margin="0,10,0,0">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <TextBlock Text="Errores y eventos críticos recientes" Foreground="#F38BA8" FontSize="13" FontWeight="SemiBold"/>
+                                    <Button x:Name="btnVerEventos" Content="Ver todos los eventos →" HorizontalAlignment="Right"
+                                            Style="{StaticResource BtnPrimary}" Padding="10,3"/>
+                                </Grid>
+                                <TextBlock x:Name="txtSinErroresEventos" Text="Sin datos. Ejecute el ciclo automático."
+                                           Foreground="#6C7086" FontSize="12"/>
+                                <ItemsControl x:Name="icEventosCriticos">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="130"/>
+                                                    <ColumnDefinition Width="50"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{Binding HoraStr}" Foreground="#6C7086" FontSize="11" FontFamily="Consolas"/>
+                                                <TextBlock Grid.Column="1" Text="{Binding IDEvento}" Foreground="#F9E2AF" FontSize="11" FontFamily="Consolas"/>
+                                                <TextBlock Grid.Column="2" Text="{Binding Mensaje}" Foreground="#F38BA8" FontSize="11"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Fuentes analizadas -->
+                        <Border Background="#181825" BorderBrush="#313244" BorderThickness="1" CornerRadius="6" Padding="14,10" Margin="0,10,0,0">
+                            <StackPanel>
+                                <TextBlock Text="Fuentes analizadas" Foreground="#89B4FA" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <TextBlock x:Name="txtFuentes" Text="—" Foreground="#BAC2DE" FontSize="12"
+                                           FontFamily="Consolas" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- ══ PANEL: WINDOWSUPDATECLIENT (EVENTOS) ══ -->
+                <Grid x:Name="panelEventos" Visibility="Collapsed">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
-                    <!-- Banner de diagnóstico -->
-                    <Border Grid.Row="0" x:Name="bannerDiag" Background="#2D1A44" BorderBrush="#CBA6F7"
-                            BorderThickness="0,0,0,2" Padding="16,12" Margin="12,12,12,0" CornerRadius="6">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0">
-                                <TextBlock x:Name="txtDiagTitulo" Text="⚠ Causa de Rollback detectada"
-                                           Foreground="#CBA6F7" FontSize="13" FontWeight="Bold"/>
-                                <TextBlock x:Name="txtDiagDesc" Text="Ejecute el ciclo automático completo para analizar el sistema."
-                                           Foreground="#BAC2DE" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                            </StackPanel>
-                            <Border Grid.Column="1" VerticalAlignment="Center" Margin="12,0,0,0"
-                                    Background="#3D2B5A" CornerRadius="4" Padding="10,4">
-                                <TextBlock x:Name="txtDiagConfianza" Text="Sin análisis"
-                                           Foreground="#CBA6F7" FontSize="12" FontWeight="Bold"/>
-                            </Border>
-                        </Grid>
-                    </Border>
-
                     <!-- Barra de filtros -->
-                    <Border Grid.Row="1" Background="#181825" Padding="12,8" Margin="12,8,12,0" CornerRadius="4">
+                    <Border Grid.Row="0" Background="#181825" Padding="12,8" Margin="12,12,12,0" CornerRadius="4">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -1207,11 +1333,12 @@ function Start-ModoGUI {
                     </Border>
 
                     <!-- Panel dividido: tabla + inspector -->
-                    <Grid Grid.Row="2" Margin="12,8,12,12">
+                    <Grid Grid.Row="1" Margin="12,8,12,12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="5"/>
                             <ColumnDefinition Width="320"/>
+                        
                         </Grid.ColumnDefinitions>
 
                         <!-- Tabla de eventos -->
@@ -1475,6 +1602,10 @@ function Start-ModoGUI {
     $panelResumen     = $ventana.FindName('panelResumen')
     $panelPanther     = $ventana.FindName('panelPanther')
     $panelCarpeta     = $ventana.FindName('panelCarpeta')
+    $panelEventos     = $ventana.FindName('panelEventos')
+    foreach ($n in 'txtKpiEventos','txtKpiEventosSub','txtKpiErrores','txtKpiLogs','txtKpiCodigo','txtCodigosDetectados','icCategorias','txtCategoriasVacio','icEventosCriticos','txtSinErroresEventos','txtRecomendaciones','txtFuentes','btnVerEventos') {
+        Set-Variable -Name $n -Value $ventana.FindName($n)
+    }
     $txtDiagTitulo    = $ventana.FindName('txtDiagTitulo')
     $txtDiagDesc      = $ventana.FindName('txtDiagDesc')
     $txtDiagConfianza = $ventana.FindName('txtDiagConfianza')
@@ -1521,6 +1652,51 @@ function Start-ModoGUI {
             $txtDiagDesc.Text      = $diag.Descripcion
             $txtDiagConfianza.Text = "Confianza: $($diag.NivelConfianza)"
         }
+
+        $eventos = @($script:DatosEventos)
+        $criticos = @($eventos | Where-Object { $_.Nivel -in 'Crítico','Error' })
+        $advert   = @($eventos | Where-Object { $_.Nivel -eq 'Advertencia' })
+        $txtKpiEventos.Text    = "$($eventos.Count)"
+        $txtKpiEventosSub.Text = "$($advert.Count) advertencias"
+        $txtKpiErrores.Text    = "$($criticos.Count)"
+
+        $info = $script:LogPantherCargado
+        if ($info) {
+            $nLog = @($info.LineasSetupErr).Count + @($info.LineasSetupAct).Count + @($info.LineasRollback).Count
+            $txtKpiLogs.Text = "$nLog"
+        }
+
+        $codigos = @()
+        if ($diag -and $diag.CodigosDetectados) { $codigos = @($diag.CodigosDetectados) }
+        $codigoPrincipal = if ($diag -and $diag.CodigoError -and "$($diag.CodigoError)" -notmatch '^0x0+$') { "$($diag.CodigoError)" }
+                           else { @($codigos | Where-Object { "$_" -notmatch '^0x0+$' } | Select-Object -First 1)[0] }
+        $txtKpiCodigo.Text = if ($codigoPrincipal) { $codigoPrincipal } else { '—' }
+        $txtCodigosDetectados.Text = if ($codigos.Count) { $codigos -join '  ' } else { '—' }
+
+        $items = [System.Collections.Generic.List[PSObject]]::new()
+        if ($diag -and $diag.CategoriasDetectadas) {
+            $max = ($diag.CategoriasDetectadas.Values | Measure-Object -Maximum).Maximum
+            if (-not $max) { $max = 1 }
+            foreach ($k in ($diag.CategoriasDetectadas.GetEnumerator() | Sort-Object Value -Descending)) {
+                $items.Add([pscustomobject]@{
+                    Nombre   = [string]$k.Key
+                    Etiqueta = "$($k.Value) pts"
+                    Ancho    = [double][math]::Max(4, 260 * $k.Value / $max)
+                })
+            }
+        }
+        $icCategorias.ItemsSource = $items
+        $txtCategoriasVacio.Visibility = if ($items.Count) { 'Collapsed' } else { 'Visible' }
+
+        $recientes = @($criticos | Select-Object -First 8)
+        $icEventosCriticos.ItemsSource = $recientes
+        $txtSinErroresEventos.Visibility = if ($recientes.Count) { 'Collapsed' } else { 'Visible' }
+        if ($eventos.Count -gt 0 -and -not $recientes.Count) { $txtSinErroresEventos.Text = 'No hay errores ni eventos críticos.' }
+
+        if ($diag) {
+            $txtRecomendaciones.Text = "1. Revise la causa principal indicada arriba ($($diag.CausaPrincipal)).`n2. Consulte los eventos críticos y los logs de Panther/Rollback para el detalle.`n3. Genere los reportes para compartirlos o guardarlos."
+        }
+        $txtFuentes.Text = "Eventos: Microsoft-Windows-WindowsUpdateClient`nLogs: Panther / Rollback`nReportes: $($script:RutaReporteActual)"
     }
 
     # ---- Función: cargar eventos en ListView ----
@@ -1675,10 +1851,12 @@ $Progreso.Pct = 100; $Progreso.Texto = 'Completado'
     $mostrarPanel = {
         param([string]$nombre)
         $panelResumen.Visibility = 'Collapsed'
+        $panelEventos.Visibility = 'Collapsed'
         $panelPanther.Visibility = 'Collapsed'
         $panelCarpeta.Visibility = 'Collapsed'
         switch ($nombre) {
             'resumen'  { $panelResumen.Visibility = 'Visible' }
+            'eventos'  { $panelEventos.Visibility = 'Visible' }
             'panther'  { $panelPanther.Visibility = 'Visible' }
             'carpeta'  { $panelCarpeta.Visibility = 'Visible' }
         }
@@ -1686,7 +1864,8 @@ $Progreso.Pct = 100; $Progreso.Texto = 'Completado'
 
     # ---- Eventos de navegación ----
     $navResumen.Add_Click({ & $mostrarPanel 'resumen' })
-    $navEventos.Add_Click({ & $mostrarPanel 'resumen' })
+    $navEventos.Add_Click({ & $mostrarPanel 'eventos' })
+    $btnVerEventos.Add_Click({ & $mostrarPanel 'eventos' })
     $navPanther.Add_Click({
         & $mostrarPanel 'panther'
         if (-not $script:LogPantherCargado) {
@@ -1698,6 +1877,7 @@ $Progreso.Pct = 100; $Progreso.Texto = 'Completado'
                 return
             }
             & $aplicarInfoLog $r.Resultado.Info
+            & $actualizarBannerDiag $script:DiagnosticoActual
             & $cargarLineasPanther $r.Resultado.Info.LineasSetupErr
         }
     })
