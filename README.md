@@ -27,7 +27,7 @@ Analiza:
 | **Sistema operativo** | Windows 10 Pro o Home (con intento de actualización a Windows 11) |
 | **PowerShell** | PowerShell 7 (`pwsh.exe`) — motor principal. Fallback automático a Windows PowerShell 5.1 si PS7 no está disponible |
 | **Privilegios** | Administrador (la herramienta se auto-eleva con UAC al lanzarse) |
-| **Espacio** | < 5 MB para los reportes generados |
+| **Espacio** | Variable según el tamaño de los eventos y logs recopilados |
 
 ---
 
@@ -96,6 +96,7 @@ Los reportes se guardan en el **Escritorio del usuario actual**, con esta estruc
 C:\Users\<Usuario>\Desktop\Win10UP2Win11advisor_Reports\
   └── DD-MM-AAAA-Scan-HH-MM-SS\
         ├── Resumen_Diagnostico.txt
+        ├── Informe_Unificado.html
         ├── Eventos_WindowsUpdateClient_Operational.txt
         ├── Panther_setuperr.txt       (si existe)
         ├── Panther_setupact.txt       (si existe)
@@ -109,6 +110,8 @@ C:\Users\Usuario\Desktop\Win10UP2Win11advisor_Reports\30-11-2026-Scan-12-43-00\
 
 > [!NOTE]
 > Los reportes **no se comprimen en `.zip`**. Cada escaneo crea una subcarpeta nueva con fecha y hora para mantener el historial de análisis.
+
+El informe HTML incluye el catálogo completo de códigos y conserva los mensajes y líneas de log íntegros para búsqueda, detalle y exportación CSV. Al imprimir se incluyen todas las filas que coinciden con los filtros activos, aunque la vista esté paginada.
 
 ---
 

@@ -1,0 +1,65 @@
+# Uso: pwsh -File Tests\Test-ReporteHtml.ps1 [-BrowserPath 'C:\...\msedge.exe']
+param([string]$BrowserPath = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe")
+$ErrorActionPreference = 'Stop'
+$ps1 = Join-Path $PSScriptRoot '..\Win10UP2Win11advisor.ps1'
+$errores = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($ps1, [ref]$null, [ref]$errores)
+if ($errores) { throw "Errores de sintaxis: $errores" }
+$cat = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:CATALOGO_CODIGOS' }, $true)
+. ([scriptblock]::Create($cat.Extent.Text))
+foreach ($nombre in 'ConvertTo-ValorCodigo','Get-ContextoCodigoError','ConvertTo-JsonTexto','New-ReporteHtml') {
+    $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $nombre }, $true)
+    if (-not $fn) { throw "Falta la función $nombre" }
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+function Assert($condicion, $mensaje) { if (-not $condicion) { throw $mensaje } }
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ("reporte-html-test-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmp | Out-Null
+try {
+    $script:NOMBRE_APP = 'Test'; $script:VERSION_APP = '1'; $script:MotorPS = 'test'; $script:EsFallback51 = $false
+    $script:INDICE_CODIGOS = $null
+    $script:DiagnosticoActual = [pscustomobject]@{ CausaPrincipal = 'Test'; Descripcion = 'Test'; CodigoError = '0x80070070'; NivelConfianza = 'Alta'; PorcentajeConf = 90; CodigosDetectados = '0x80070070'; CategoriasDetectadas = @{}; FechaAnalisis = Get-Date }
+    $mensaje = ('e' * 4100) + "`r`nEVENTO_FINAL </script>"
+    $linea = ('l' * 2100) + "`r`nLOG_FINAL </script>"
+    $niveles = @("Cr$([char]0x00ed)tico", 'Error', 'Advertencia', "Informaci$([char]0x00f3)n", 'Detallado')
+    $script:DatosEventos = [System.Collections.Generic.List[PSObject]]::new()
+    $logs = [System.Collections.Generic.List[PSObject]]::new()
+    for ($i = 1; $i -le 350; $i++) {
+        $marca = if ($i -le 320) { 'coincide' } else { 'excluir' }
+        $textoEv = if ($i -eq 1) { "$marca $mensaje" } else { "$marca evento $i" }
+        $textoLog = if ($i -eq 1) { "$marca $linea" } else { "$marca log $i" }
+        $script:DatosEventos.Add([pscustomobject]@{ HoraStr = '01/02/2025 10:00:00'; IDEvento = $i; Nivel = $niveles[($i-1)%5]; Proveedor = 'Test'; CodigoError = '0xc1900101'; MensajeCompleto = $textoEv })
+        $logs.Add([pscustomobject]@{ NumLinea = $i; Severidad = 'Error'; CodigoError = '0xdeadbeef'; Texto = $textoLog })
+    }
+    $info = [pscustomobject]@{ LineasSetupErr = $logs; LineasSetupAct = @(); LineasRollback = @(); RutaPanther = ''; EsFallback = $false }
+    $ruta = New-ReporteHtml -RutaDestino $tmp -Fecha (Get-Date) -InfoLog $info
+    $html = [IO.File]::ReadAllText($ruta, [Text.Encoding]::UTF8)
+    $json = [regex]::Match($html, '(?s)<script type="application/json" id="datos">(.*?)</script>').Groups[1].Value
+    $d = $json | ConvertFrom-Json
+    Assert ($d.eventos[0][5] -ceq "coincide $mensaje") 'El mensaje de evento no se conservó íntegro'
+    Assert ($d.logs[0][4] -ceq "coincide $linea") 'La línea de log no se conservó íntegra'
+    Assert ($script:CATALOGO_CODIGOS.Count -eq 215) 'Cambió el tamaño esperado del catálogo'
+    Assert ($d.codigos.Count -eq 216 -and $d.detectados -eq 3) 'Catálogo o número de códigos detectados incorrecto'
+    foreach ($codigo in $script:CATALOGO_CODIGOS.Keys) {
+        $canon = '0x{0:X8}' -f (ConvertTo-ValorCodigo $codigo)
+        Assert (@($d.codigos | Where-Object { $_[0] -eq $canon -and $_[3] -eq 1 }).Count -eq 1) "Falta el código $canon"
+    }
+    Assert (@($d.codigos | Where-Object { $_[0] -eq '0xDEADBEEF' -and $_[3] -eq 0 -and $_[5] -eq 350 }).Count -eq 1) 'Código desconocido o conteo incorrecto'
+    $fallo = $false
+    $destinoInvalido = Join-Path $tmp 'invalido'
+    New-Item -ItemType Directory -Path $destinoInvalido | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $destinoInvalido 'Informe_Unificado.html') | Out-Null
+    try { New-ReporteHtml -RutaDestino $destinoInvalido -Fecha (Get-Date) -InfoLog $info -ErrorAction Continue | Out-Null } catch { $fallo = $true }
+    Assert $fallo 'El fallo de escritura no llegó al catch con ErrorAction Continue'
+    if (-not (Test-Path -LiteralPath $BrowserPath)) { throw "No se encontró el navegador: $BrowserPath" }
+    & node (Join-Path $PSScriptRoot 'Test-ReporteHtml.js') $ruta $BrowserPath
+    if ($LASTEXITCODE -ne 0) { throw 'Fallaron las pruebas del navegador' }
+    $script:DatosEventos.Clear(); $script:DiagnosticoActual = $null
+    $info.LineasSetupErr = @()
+    $vacio = New-ReporteHtml -RutaDestino $tmp -Fecha (Get-Date) -InfoLog $info
+    $jsonVacio = [regex]::Match([IO.File]::ReadAllText($vacio), '(?s)<script type="application/json" id="datos">(.*?)</script>').Groups[1].Value | ConvertFrom-Json
+    Assert ($jsonVacio.detectados -eq 0 -and $jsonVacio.codigos.Count -eq 215) 'El catálogo vacío debe tener 215 códigos y ningún detectado'
+    Write-Host 'OK   datos completos, catálogo, KPI y error de escritura'
+} finally {
+    Remove-Item -LiteralPath $tmp -Recurse -Force
+}
