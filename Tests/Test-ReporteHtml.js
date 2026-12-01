@@ -93,7 +93,7 @@ async function main() {
       }
     }
     await send('Emulation.setEmulatedMedia', { media: 'print' });
-    assert.equal(await evaluate("getComputedStyle(document.querySelector('#evmas').parentNode).display !== 'none'"), true);
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#evmas').parentNode).display"), 'none');
     await send('Emulation.setEmulatedMedia', { media: '' });
     await evaluate("window.impresion=null;window.addEventListener('beforeprint',()=>{impresion={ev:document.querySelectorAll('#evb tr').length,lg:document.querySelectorAll('#lb tr').length,evq:document.querySelector('#evq').value,lq:document.querySelector('#lq').value};})");
     await send('Page.printToPDF', { printBackground: true });

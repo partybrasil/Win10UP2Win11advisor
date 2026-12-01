@@ -288,6 +288,7 @@ function Read-LogPantherStreaming {
             }
 
             $lineas.Add([PSCustomObject]@{
+                Archivo     = [IO.Path]::GetFileName($RutaArchivo)
                 NumLinea    = $numLinea
                 Texto       = $linea
                 Severidad   = $severidad
@@ -298,6 +299,7 @@ function Read-LogPantherStreaming {
         $lector.Dispose()
     } catch {
         $lineas.Add([PSCustomObject]@{
+            Archivo     = [IO.Path]::GetFileName($RutaArchivo)
             NumLinea    = 0
             Texto       = "ERROR al leer archivo: $($_.Exception.Message)"
             Severidad   = 'Error'
@@ -765,9 +767,11 @@ function New-ReporteHtml {
 
     # Líneas de log: [indiceArchivo, nLinea, severidad, codigo, texto]
     $grupos = @(
-        @{ N = 'setuperr.log'; L = $InfoLog.LineasSetupErr },
-        @{ N = 'setupact.log'; L = $InfoLog.LineasSetupAct },
-        @{ N = 'Rollback';     L = $InfoLog.LineasRollback }
+        @{ N = 'setuperr.log'; L = $InfoLog.LineasSetupErr }
+        @{ N = 'setupact.log'; L = $InfoLog.LineasSetupAct }
+        foreach ($archivo in ($InfoLog.LineasRollback | Group-Object -Property Archivo | Sort-Object Name)) {
+            @{ N = if ($archivo.Name) { 'Rollback/' + $archivo.Name } else { 'Rollback' }; L = $archivo.Group }
+        }
     )
     $bLog = [System.Text.StringBuilder]::new(); $sep = ''
     $nombresLog = [System.Collections.Generic.List[string]]::new()
@@ -822,10 +826,15 @@ function New-ReporteHtml {
 
     $bArch = ($ArchivosTxt | ForEach-Object { ConvertTo-JsonTexto $_ }) -join ','
     $rutaPanther = if ($InfoLog.RutaPanther) { [string]$InfoLog.RutaPanther } else { '' }
+    $rutaRollback = if ($InfoLog -is [System.Collections.IDictionary]) {
+        [string]$InfoLog['RutaRollback']
+    } elseif ($InfoLog.PSObject.Properties['RutaRollback']) {
+        [string]$InfoLog.RutaRollback
+    } else { '' }
     $meta = '{"app":' + (ConvertTo-JsonTexto $script:NOMBRE_APP) + ',"version":' + (ConvertTo-JsonTexto $script:VERSION_APP) +
             ',"motor":' + (ConvertTo-JsonTexto ($script:MotorPS + $(if ($script:EsFallback51) { ' (fallback 5.1)' } else { '' }))) +
             ',"fecha":' + (ConvertTo-JsonTexto $Fecha.ToString('dd/MM/yyyy HH:mm:ss')) + ',"ruta":' + (ConvertTo-JsonTexto $RutaDestino) +
-            ',"panther":' + (ConvertTo-JsonTexto $rutaPanther) + ',"fallback":' + $(if ($InfoLog.EsFallback) { 'true' } else { 'false' }) + '}'
+            ',"rollback":' + (ConvertTo-JsonTexto $rutaRollback) + ',"panther":' + (ConvertTo-JsonTexto $rutaPanther) + ',"fallback":' + $(if ($InfoLog.EsFallback) { 'true' } else { 'false' }) + '}'
 
     $json = '{"meta":' + $meta + ',"diag":' + $jDiag + ',"cats":[' + $bCat.ToString() + '],"archivos":[' + $bArch + '],"logFiles":[' + ($nombresLog -join ',') +
             '],"detectados":' + $numDetectados + ',"codigos":[' + $bCod.ToString() + '],"eventos":[' + $bEv.ToString() + '],"logs":[' + $bLog.ToString() + ']}'
@@ -845,7 +854,7 @@ nav button{background:none;border:0;color:#cbd5e1;padding:10px 16px;cursor:point
 nav button.on{color:#fff;border-color:var(--ac)}nav button:hover{color:#fff}
 main{padding:20px 24px;max-width:1500px;margin:auto}section{display:none}section.on{display:block}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:16px;margin-bottom:16px}
-.card h2{margin:0 0 12px;font-size:15px}.grid{display:grid;gap:16px}.g4{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}.g2{grid-template-columns:repeat(auto-fit,minmax(380px,1fr))}
+.card h2{margin:0 0 12px;font-size:15px}.grid{display:grid;gap:16px}.g4{grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr))}.g2{grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))}
 .kpi .v{font-size:30px;font-weight:700}.kpi .t{color:var(--mut);font-size:11px;letter-spacing:.05em;text-transform:uppercase}.kpi .s{color:var(--mut);font-size:12px}
 .kpi.clic{cursor:pointer}.kpi.clic:hover{border-color:var(--ac)}
 .banner{border-left:6px solid #e11d48}.banner h2{font-size:20px;margin:0 0 6px}.mut{color:var(--mut)}
@@ -862,12 +871,12 @@ button.btn{background:var(--ac);color:#fff;border:0;border-radius:6px;padding:7p
 table{width:100%;border-collapse:collapse;font-size:12.5px}th{text-align:left;color:var(--mut);font-weight:600;padding:6px 8px;border-bottom:2px solid var(--bd);position:sticky;top:42px;background:var(--card)}
 td{padding:5px 8px;border-bottom:1px solid var(--bd);vertical-align:top}tr:nth-child(even) td{background:var(--row)}
 td.msg{max-width:760px}button.msg-toggle{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;background:none;border:0;padding:0;color:inherit;font:inherit;cursor:pointer}button.msg-toggle.open{white-space:pre-wrap;word-break:break-word}button.msg-toggle:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
-td.mono{font-family:Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.tabla{overflow-x:auto}.tabla table{min-width:560px}.tabla th{position:static}#orig{overflow-wrap:anywhere}td.mono{font-family:Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .badge{color:#fff;border-radius:10px;padding:1px 8px;font-size:11px;white-space:nowrap}
 .chip{background:var(--row);border:1px solid var(--bd);border-radius:4px;padding:0 6px;font-family:Consolas,monospace;color:var(--ac);text-decoration:none;white-space:nowrap}
 a{color:var(--ac)}.cnt{color:var(--mut);font-size:12px;margin-left:auto}
 .mas{text-align:center;margin:12px}.vacio{color:var(--mut);padding:16px;text-align:center}
-@media print{nav,.filtros{display:none}section{display:block!important}header{background:none;color:#000}button.msg-toggle{white-space:pre-wrap;word-break:break-word}}
+@media print{body{background:#fff;color:#111;--card:#fff;--row:#fff;--mut:#444;--bd:#ccc;--ac:#174ea6}nav,.filtros,.mas{display:none}.tabla{overflow:visible}.tabla table{min-width:0}th{position:static}thead{display:table-header-group}tr{break-inside:avoid}header p{color:#444}section{display:block!important}header{background:none;color:#000}button.msg-toggle{white-space:pre-wrap;word-break:break-word}}
 </style></head><body>
 <header><h1 id="tit"></h1><p id="sub"></p></header>
 <nav id="nav"></nav>
@@ -878,19 +887,19 @@ a{color:var(--ac)}.cnt{color:var(--mut);font-size:12px;margin-left:auto}
 <select id="evn"><option value="">Nivel: todos</option></select><select id="evc"><option value="">Código: todos</option></select>
 <select id="evid"><option value="">ID evento: todos</option></select>
 <button class="btn sec" id="evx">Limpiar</button><button class="btn" id="evcsv">Descargar CSV</button><span class="cnt" id="evcount"></span></div>
-<table><thead><tr><th>Hora</th><th>ID</th><th>Nivel</th><th>Código</th><th>Mensaje (activar para expandir)</th></tr></thead><tbody id="evb"></tbody></table>
+<div class="tabla"><table><thead><tr><th>Hora</th><th>ID</th><th>Nivel</th><th>Código</th><th>Mensaje (activar para expandir)</th></tr></thead><tbody id="evb"></tbody></table></div>
 <div class="mas"><button class="btn sec" id="evmas">Mostrar más</button></div></div></section>
 <section id="s-logs"><div class="card">
 <div class="filtros"><input id="lq" type="search" placeholder="Buscar en logs...">
 <select id="lf"><option value="">Archivo: todos</option></select><select id="ls"><option value="">Severidad: todas</option></select>
 <select id="lc"><option value="">Código: todos</option></select>
 <button class="btn sec" id="lx">Limpiar</button><button class="btn" id="lcsv">Descargar CSV</button><span class="cnt" id="lcount"></span></div>
-<table><thead><tr><th>Archivo</th><th>Línea</th><th>Severidad</th><th>Código</th><th>Texto</th></tr></thead><tbody id="lb"></tbody></table>
+<div class="tabla"><table><thead><tr><th>Archivo</th><th>Línea</th><th>Severidad</th><th>Código</th><th>Texto</th></tr></thead><tbody id="lb"></tbody></table></div>
 <div class="mas"><button class="btn sec" id="lmas">Mostrar más</button></div></div></section>
 <section id="s-codigos"><div class="card">
 <div class="filtros"><input id="cq" type="search" placeholder="Buscar código, nombre o motivo..."><label><input type="checkbox" id="csolo"> Solo códigos presentes en los logs/eventos</label><button class="btn sec" id="cx">Limpiar</button><span class="cnt" id="ccount"></span></div>
-<table><thead><tr><th>Código</th><th>Nombre</th><th>Motivo / contexto</th><th>Eventos</th><th>Logs</th><th>Más info</th></tr></thead><tbody id="cb"></tbody></table></div></section>
-<section id="s-archivos"><div class="card"><h2>Archivos del reporte</h2><ul id="arch"></ul><h2>Origen de los datos</h2><p id="orig"></p></div></section>
+<div class="tabla"><table><thead><tr><th>Código</th><th>Nombre</th><th>Motivo / contexto</th><th>Eventos</th><th>Logs</th><th>Más info</th></tr></thead><tbody id="cb"></tbody></table></div></div></section>
+<section id="s-archivos"><div class="card"><h2>Archivos del reporte</h2><ul id="arch"></ul><h2>Origen de los datos</h2><ul id="orig"></ul><p>Límite por archivo: primeras 5.000 líneas de setuperr.log, 10.000 de setupact.log y 3.000 de cada log de Rollback.</p></div></section>
 </main>
 <script type="application/json" id="datos">__DATOS__</script>
 <script>
@@ -931,7 +940,7 @@ function verLog(c){limpiaLg();$('lc').value=c;irA('logs');pintaLg(true);}
 function resumen(){var r=$('s-resumen'),d=D.diag,c;
  c=el('div','card banner');
  if(d){c.appendChild(el('h2',null,d.causa));c.appendChild(el('p',null,d.desc));
-  var p=el('p','mut','Código principal: '+d.codigo+'  |  Confianza: '+d.conf+'  |  Análisis: '+d.fecha);c.appendChild(p);}
+  var p=el('p','mut','Código principal: '+d.codigo+'  |  Confianza: '+d.conf+' ('+d.pct+' %)  |  Análisis: '+d.fecha);c.appendChild(p);}
  else{c.appendChild(el('h2',null,'Sin diagnóstico'));c.appendChild(el('p','mut','Ejecute el ciclo automático completo para obtener un diagnóstico.'));}
  r.appendChild(c);
  var g=el('div','grid g4');
@@ -997,7 +1006,9 @@ $('evcsv').onclick=function(){csv('eventos.csv',['Hora','ID','Nivel','Proveedor'
 $('lcsv').onclick=function(){csv('logs.csv',['Archivo','Linea','Severidad','Codigo','Texto'],filtLg().map(function(r){return [D.logFiles[r[0]],r[1],r[2],r[3],r[4]];}));};
 var ul=$('arch');D.archivos.forEach(function(n){var li=el('li'),a=el('a',null,n);a.href=encodeURI(n);li.appendChild(a);ul.appendChild(li);});
 if(!D.archivos.length)ul.appendChild(el('li','mut','Sin archivos de texto adicionales.'));
-$('orig').textContent='Carpeta del reporte: '+D.meta.ruta+(D.meta.panther?'  |  Logs Panther: '+D.meta.panther+(D.meta.fallback?' (ruta de respaldo C:\\Windows\\Panther)':''):'');
+['Carpeta del informe: '+D.meta.ruta,
+ 'Panther: '+(D.meta.panther||'carpeta no localizada')+(D.meta.fallback?' (ruta de respaldo)':''),
+ 'Rollback: '+(D.meta.rollback||'carpeta no localizada')].forEach(function(x){$('orig').appendChild(el('li',null,x));});
 resumen();pintaEv(true);pintaLg(true);pintaCod();irA('resumen');
 })();
 </script></body></html>
@@ -1006,7 +1017,7 @@ resumen();pintaEv(true);pintaLg(true);pintaCod();irA('resumen');
     $titulo = [System.Net.WebUtility]::HtmlEncode("$($script:NOMBRE_APP) — Informe unificado")
     $html = $plantilla.Replace('__TITULO__', $titulo).Replace('__DATOS__', $json)
     $ruta = Join-Path $RutaDestino 'Informe_Unificado.html'
-    Set-Content -Path $ruta -Value $html -Encoding UTF8 -ErrorAction Stop
+    Set-Content -LiteralPath $ruta -Value $html -Encoding UTF8 -ErrorAction Stop
     $ruta
 }
 
@@ -1022,7 +1033,7 @@ function Export-Reportes {
     # --- Reporte 1: Resumen de diagnóstico ---
     $rutaResumen = Join-Path $RutaDestino 'Resumen_Diagnostico.txt'
 
-    # FIX 2: sustituir operadores ?. y ?? por sintaxis compatible con PS 5.1
+    $infoLog = Invoke-AnalisisPantherRollback
     $diagCausa    = if ($script:DiagnosticoActual) { $script:DiagnosticoActual.CausaPrincipal } else { 'No analizado' }
     $diagDesc     = if ($script:DiagnosticoActual) { $script:DiagnosticoActual.Descripcion }    else { 'Ejecute el ciclo de análisis primero.' }
     $diagCodigo   = if ($script:DiagnosticoActual) { $script:DiagnosticoActual.CodigoError }    else { 'N/A' }
@@ -1033,7 +1044,7 @@ function Export-Reportes {
     $contenidoResumen = @"
 ================================================================================
   WIN10UP2WIN11ADVISOR — RESUMEN DE DIAGNÓSTICO
-  Fecha del análisis : $($ahora.ToString('dd/MM/yyyy HH:mm:ss'))
+  Generado           : $($ahora.ToString('dd/MM/yyyy HH:mm:ss'))
   Motor PowerShell   : $script:MotorPS$(if($script:EsFallback51){' (fallback 5.1)'})
   Ruta de reporte    : $RutaDestino
 ================================================================================
@@ -1043,9 +1054,18 @@ RESULTADO DEL DIAGNÓSTICO
 Causa principal detectada : $diagCausa
 Descripción               : $diagDesc
 Código de error principal : $diagCodigo
-Nivel de confianza        : $diagConf
+Nivel de confianza        : $diagConf$(if ($script:DiagnosticoActual) { " ($($script:DiagnosticoActual.PorcentajeConf) %)" })
 Códigos detectados        : $diagCodigos
 Fecha del análisis        : $diagFecha
+
+COBERTURA DE LOS DATOS
+----------------------
+Eventos WindowsUpdateClient : $($script:DatosEventos.Count)
+Panther                     : $(if ($infoLog.RutaPanther) { $infoLog.RutaPanther } else { 'Carpeta no localizada' })$(if ($infoLog.EsFallback) { ' (ruta de respaldo)' })
+  setuperr.log              : $($infoLog.LineasSetupErr.Count) registros (límite: primeras 5.000 líneas)
+  setupact.log              : $($infoLog.LineasSetupAct.Count) registros (límite: primeras 10.000 líneas)
+Rollback                    : $(if ($infoLog.RutaRollback) { $infoLog.RutaRollback } else { 'Carpeta no localizada' })
+  Logs de Rollback          : $($infoLog.LineasRollback.Count) registros (límite: primeras 3.000 líneas por archivo)
 
 DISTRIBUCIÓN DE CATEGORÍAS DETECTADAS
 --------------------------------------
@@ -1058,7 +1078,7 @@ DISTRIBUCIÓN DE CATEGORÍAS DETECTADAS
         $contenidoResumen += "  (Sin datos de categorías)`n"
     }
     $contenidoResumen += "`n================================================================================`n"
-    Set-Content -Path $rutaResumen -Value $contenidoResumen -Encoding UTF8
+    Set-Content -LiteralPath $rutaResumen -Value $contenidoResumen -Encoding UTF8 -NoNewline -ErrorAction Stop
     $archivosGenerados.Add($rutaResumen)
 
     # --- Reporte 2: Eventos WindowsUpdateClient ---
@@ -1072,8 +1092,10 @@ DISTRIBUCIÓN DE CATEGORÍAS DETECTADAS
         $sb.AppendLine("================================================================================") | Out-Null
         $sb.AppendLine() | Out-Null
 
+        $indice = 0
         foreach ($ev in $script:DatosEventos) {
-            $sb.AppendLine("--- EVENTO ---") | Out-Null
+            $indice++
+            $sb.AppendLine("--- EVENTO $indice de $($script:DatosEventos.Count) ---") | Out-Null
             $sb.AppendLine("Hora         : $($ev.HoraStr)") | Out-Null
             $sb.AppendLine("ID de Evento : $($ev.IDEvento)") | Out-Null
             $sb.AppendLine("Severidad    : $($ev.Nivel)") | Out-Null
@@ -1084,49 +1106,37 @@ DISTRIBUCIÓN DE CATEGORÍAS DETECTADAS
             $sb.AppendLine() | Out-Null
         }
 
-        Set-Content -Path $rutaEventos -Value $sb.ToString() -Encoding UTF8
+        Set-Content -LiteralPath $rutaEventos -Value $sb.ToString() -Encoding UTF8 -NoNewline -ErrorAction Stop
         $archivosGenerados.Add($rutaEventos)
     }
 
-    # --- Reporte 3: Extracto de logs Panther/Rollback ---
-    $infoLog = Invoke-AnalisisPantherRollback
-    if ($infoLog.LineasSetupErr.Count -gt 0 -or $infoLog.LineasSetupAct.Count -gt 0 -or $infoLog.LineasRollback.Count -gt 0) {
+    # --- Extractos de logs Panther/Rollback ---
+    $extractos = @(
+        @{ Nombre = 'Panther_setuperr.txt'; Lineas = $infoLog.LineasSetupErr; Ruta = $infoLog.RutaPanther; Limite = '5.000'; Respaldo = $infoLog.EsFallback },
+        @{ Nombre = 'Panther_setupact.txt'; Lineas = $infoLog.LineasSetupAct; Ruta = $infoLog.RutaPanther; Limite = '10.000'; Respaldo = $infoLog.EsFallback },
+        @{ Nombre = 'Rollback_Logs.txt'; Lineas = $infoLog.LineasRollback; Ruta = $infoLog.RutaRollback; Limite = '3.000'; Respaldo = $false }
+    )
+    foreach ($extracto in $extractos) {
+        if (-not $extracto.Lineas.Count) { continue }
 
-        # setuperr.log
-        if ($infoLog.LineasSetupErr.Count -gt 0) {
-            $rutaSetupErr = Join-Path $RutaDestino 'Panther_setuperr.txt'
-            $sb2 = [System.Text.StringBuilder]::new()
-            $sb2.AppendLine("=== setuperr.log — Ruta: $($infoLog.RutaPanther) $(if($infoLog.EsFallback){'[FALLBACK]'}) ===") | Out-Null
-            foreach ($l in $infoLog.LineasSetupErr) {
-                $sb2.AppendLine("[$($l.NumLinea.ToString().PadLeft(6))] [$($l.Severidad.PadRight(12))] $($l.Texto)") | Out-Null
+        $rutaExtracto = Join-Path $RutaDestino $extracto.Nombre
+        $sb = [System.Text.StringBuilder]::new()
+        [void]$sb.AppendLine("EXTRACTO DE LOGS · $($extracto.Nombre)")
+        [void]$sb.AppendLine("Generado  : $($ahora.ToString('dd/MM/yyyy HH:mm:ss'))")
+        [void]$sb.AppendLine("Origen    : $($extracto.Ruta)$(if ($extracto.Respaldo) { ' (ruta de respaldo)' })")
+        [void]$sb.AppendLine("Registros : $($extracto.Lineas.Count) (primeras $($extracto.Limite) líneas por archivo)")
+        $archivoAnterior = $null
+        foreach ($l in $extracto.Lineas) {
+            if ($l.Archivo -ne $archivoAnterior) {
+                [void]$sb.AppendLine().AppendLine("--- $($l.Archivo) ---")
+                $archivoAnterior = $l.Archivo
             }
-            Set-Content -Path $rutaSetupErr -Value $sb2.ToString() -Encoding UTF8
-            $archivosGenerados.Add($rutaSetupErr)
+            $numero = if ($l.NumLinea -gt 0) { $l.NumLinea } else { 'Lectura' }
+            $codigo = if ($l.CodigoError) { $l.CodigoError } else { '-' }
+            [void]$sb.AppendLine(('[{0,7}] [{1,-12}] [{2,-10}] {3}' -f $numero, $l.Severidad, $codigo, $l.Texto))
         }
-
-        # setupact.log
-        if ($infoLog.LineasSetupAct.Count -gt 0) {
-            $rutaSetupAct = Join-Path $RutaDestino 'Panther_setupact.txt'
-            $sb3 = [System.Text.StringBuilder]::new()
-            $sb3.AppendLine("=== setupact.log — Ruta: $($infoLog.RutaPanther) $(if($infoLog.EsFallback){'[FALLBACK]'}) ===") | Out-Null
-            foreach ($l in $infoLog.LineasSetupAct) {
-                $sb3.AppendLine("[$($l.NumLinea.ToString().PadLeft(6))] [$($l.Severidad.PadRight(12))] $($l.Texto)") | Out-Null
-            }
-            Set-Content -Path $rutaSetupAct -Value $sb3.ToString() -Encoding UTF8
-            $archivosGenerados.Add($rutaSetupAct)
-        }
-
-        # Rollback logs
-        if ($infoLog.LineasRollback.Count -gt 0) {
-            $rutaRollback = Join-Path $RutaDestino 'Rollback_Logs.txt'
-            $sb4 = [System.Text.StringBuilder]::new()
-            $sb4.AppendLine("=== Logs de Rollback — Ruta: $($infoLog.RutaRollback) ===") | Out-Null
-            foreach ($l in $infoLog.LineasRollback) {
-                $sb4.AppendLine("[$($l.NumLinea.ToString().PadLeft(6))] [$($l.Severidad.PadRight(12))] $($l.Texto)") | Out-Null
-            }
-            Set-Content -Path $rutaRollback -Value $sb4.ToString() -Encoding UTF8
-            $archivosGenerados.Add($rutaRollback)
-        }
+        Set-Content -LiteralPath $rutaExtracto -Value $sb.ToString() -Encoding UTF8 -NoNewline -ErrorAction Stop
+        $archivosGenerados.Add($rutaExtracto)
     }
 
     $nombresTxt = @($archivosGenerados | ForEach-Object { Split-Path $_ -Leaf })
