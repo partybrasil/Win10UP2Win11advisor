@@ -7,7 +7,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($ps1, [ref]$nul
 if ($errores) { throw "Errores de sintaxis: $errores" }
 $cat = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:CATALOGO_CODIGOS' }, $true)
 . ([scriptblock]::Create($cat.Extent.Text))
-foreach ($nombre in 'ConvertTo-ValorCodigo','Get-ContextoCodigoError','ConvertTo-JsonTexto','New-ReporteHtml') {
+foreach ($nombre in 'ConvertTo-ValorCodigo','Get-ContextoCodigoError','ConvertTo-JsonTexto','New-ReporteHtml','Export-Reportes') {
     $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $nombre }, $true)
     if (-not $fn) { throw "Falta la función $nombre" }
     . ([scriptblock]::Create($fn.Extent.Text))
@@ -59,7 +59,24 @@ try {
     $vacio = New-ReporteHtml -RutaDestino $tmp -Fecha (Get-Date) -InfoLog $info
     $jsonVacio = [regex]::Match([IO.File]::ReadAllText($vacio), '(?s)<script type="application/json" id="datos">(.*?)</script>').Groups[1].Value | ConvertFrom-Json
     Assert ($jsonVacio.detectados -eq 0 -and $jsonVacio.codigos.Count -eq 215) 'El catálogo vacío debe tener 215 códigos y ningún detectado'
-    Write-Host 'OK   datos completos, catálogo, KPI y error de escritura'
+    $info | Add-Member -NotePropertyName RutaRollback -NotePropertyValue 'C:\Rollback'
+    $info.LineasRollback = @(
+        [pscustomobject]@{ Archivo = 'primero.log'; NumLinea = 1; Severidad = 'Error'; CodigoError = ''; Texto = 'Primer archivo' }
+        [pscustomobject]@{ Archivo = 'segundo.log'; NumLinea = 1; Severidad = 'Error'; CodigoError = ''; Texto = 'Segundo archivo' }
+    )
+    $ruta = New-ReporteHtml -RutaDestino $tmp -Fecha (Get-Date) -InfoLog $info
+    $json = [regex]::Match([IO.File]::ReadAllText($ruta), '(?s)<script type="application/json" id="datos">(.*?)</script>').Groups[1].Value
+    $rollback = $json | ConvertFrom-Json
+    Assert ($rollback.meta.rollback -eq $info.RutaRollback) 'Falta la ruta de Rollback'
+    Assert ($rollback.logFiles[$rollback.logs[0][0]] -eq 'Rollback/primero.log') 'Origen incorrecto del primer log'
+    Assert ($rollback.logFiles[$rollback.logs[1][0]] -eq 'Rollback/segundo.log') 'Origen incorrecto del segundo log'
+    function Invoke-AnalisisPantherRollback { $info }
+    Export-Reportes -RutaDestino $tmp | Out-Null
+    $extracto = [IO.File]::ReadAllText((Join-Path $tmp 'Rollback_Logs.txt'))
+    $resumen = [IO.File]::ReadAllText((Join-Path $tmp 'Resumen_Diagnostico.txt'))
+    Assert ($extracto -match '(?s)--- primero\.log ---.*Primer archivo.*--- segundo\.log ---.*Segundo archivo') 'El extracto perdió el origen de las líneas'
+    Assert ($resumen -match '3\.000 líneas por archivo') 'Falta el límite de lectura en el resumen'
+    Write-Host 'OK   datos completos, catálogo, KPI, origen de Rollback y error de escritura'
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force
 }
