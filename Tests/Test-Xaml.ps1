@@ -39,6 +39,11 @@ else {
     Set-StrictMode -Version Latest
     $a = Get-ContextoCodigoError '0xc1900101'; $b = Get-ContextoCodigoError '0xDEADBEEF'; $c = Get-ContextoCodigoError '0x00020017'
     if ($a.Conocido -and $a.Motivo -and -not $b.Conocido -and $b.Motivo -and $c.Conocido) { Write-Host 'OK   biblioteca de códigos (conocido, desconocido y normalización)' } else { Write-Host 'FAIL biblioteca de códigos'; $fallos++ }
+    $nuevo = Get-ContextoCodigoError ' 8024002e '
+    $invalido = Get-ContextoCodigoError '0x18024002E'
+    if ($nuevo.Conocido -and $nuevo.Codigo -ceq '0x8024002E' -and -not $invalido.Conocido -and $invalido.Nombre -ne $b.Nombre -and $null -eq (Get-ContextoCodigoError ' ')) {
+        Write-Host 'OK   código nuevo, formato canónico y entradas inválidas'
+    } else { Write-Host 'FAIL normalización de códigos'; $fallos++ }
     $vals = $script:CATALOGO_CODIGOS.Keys | ForEach-Object { ConvertTo-ValorCodigo $_ }
     $malos = @($script:CATALOGO_CODIGOS.Keys | Where-Object { $null -eq (ConvertTo-ValorCodigo $_) })
     $incompletos = @($script:CATALOGO_CODIGOS.GetEnumerator() | Where-Object { $_.Value.Count -ne 2 -or -not $_.Value[0] -or -not $_.Value[1] })
