@@ -48,7 +48,7 @@ async function main() {
     }
     assert.equal(await evaluate("document.querySelectorAll('#evb tr').length"), 300);
     assert.equal(await evaluate("[...document.querySelectorAll('.kpi')].find(x => x.querySelector('.t').textContent === 'Códigos distintos').querySelector('.v').textContent"), '3');
-    assert.equal(await evaluate("document.querySelectorAll('#cb tr').length"), 216);
+    assert.equal(await evaluate("document.querySelectorAll('#cb tr').length - JSON.parse(document.querySelector('#datos').textContent).codigos.length"), 0);
     await send('Page.bringToFront');
     await evaluate("document.querySelector('[data-t=eventos]').click()");
     const focus = "document.querySelector('#evb .msg-toggle')";

@@ -195,7 +195,7 @@ function Invoke-EscaneoEventos {
 
             # Extraer código de error del mensaje si existe
             $codigoError = ''
-            if ($ev.Message -match '(0x[0-9A-Fa-f]{4,8})') {
+            if ($ev.Message -match '\b(0x[0-9A-Fa-f]{4,8})\b') {
                 $codigoError = $matches[1]
             }
 
@@ -273,7 +273,7 @@ function Read-LogPantherStreaming {
             # Determinar severidad de la línea
             $severidad = 'Información'
             if ($linea -match '\[ERROR\]|\berror\b|Error:|SYSPRP.*fail|RollbackFailure|Fatal' -or
-                $linea -match '0x[Cc][0-9A-Fa-f]{7}|0x80[0-9A-Fa-f]{6}') {
+                $linea -match '\b0x(?:C[0-9A-Fa-f]{7}|80[0-9A-Fa-f]{6})\b') {
                 $severidad = 'Error'
             } elseif ($linea -match '\[WARNING\]|\[WARN\]|warning|Warning:|Advertencia') {
                 $severidad = 'Advertencia'
@@ -283,7 +283,7 @@ function Read-LogPantherStreaming {
 
             # Extraer código de error
             $codigoError = ''
-            if ($linea -match '(0x[0-9A-Fa-f]{4,8})') {
+            if ($linea -match '\b(0x[0-9A-Fa-f]{4,8})\b') {
                 $codigoError = $matches[1]
             }
 
@@ -358,7 +358,11 @@ function Invoke-AnalisisPantherRollback {
 # REGIÓN: BIBLIOTECA DE CONTEXTO DE CÓDIGOS DE ERROR
 # ============================================================
 $script:CATALOGO_CODIGOS = @{
-    '0xC1900101' = @('Fallo genérico de driver durante la actualización', 'Un controlador incompatible o corrupto provocó el rollback. Actualice o desinstale drivers (gráfica, almacenamiento, red) y desconecte periféricos USB.')
+    '0xC1900101' = @('Reversión genérica durante la actualización', 'La incompatibilidad de un controlador es frecuente. Consulte el código extendido y los logs de Setup para identificar la fase y el componente implicado.')
+    '0xC190010B' = @('Imagen de instalación no encontrada', 'Windows Setup no localizó la imagen de instalación. Compruebe el medio y la ruta de la imagen.')
+    '0xC190011F' = @('El proceso de instalación se bloqueó', 'Windows Setup terminó por un fallo del proceso. Revise las últimas entradas de setupact.log y setuperr.log para localizar el componente implicado.')
+    '0xC190020B' = @('Cancelación por requisitos de recuperación', 'Se canceló la actualización tras comprobar que el equipo no cumple los requisitos de recuperación. Revise el resultado de compatibilidad en los logs de Setup.')
+    '0xC190020F' = @('Cancelación por falta de espacio', 'Se canceló la instalación porque el equipo no tiene suficiente espacio libre. Compruebe el espacio disponible en la unidad del sistema.')
     '0xC1900200' = @('Equipo no cumple requisitos mínimos', 'El hardware no cumple los requisitos de Windows 11 (RAM, TPM, Secure Boot, CPU). Revise con PC Health Check.')
     '0xC1900208' = @('Aplicación incompatible', 'Una aplicación instalada bloquea la actualización. Desinstale el software señalado en el informe de compatibilidad.')
     '0xC1900204' = @('Fallo de migración', 'El método de migración no es válido. Use el asistente de instalación o un ISO oficial.')
@@ -431,7 +435,7 @@ $script:CATALOGO_CODIGOS = @{
     '0x80070422' = @('Servicio deshabilitado', 'Un servicio necesario (p. ej. Windows Update o BITS) está deshabilitado. Habilítelo en services.msc.')
     '0x80070424' = @('Servicio no instalado', 'El servicio requerido no existe en el sistema. Repare con sfc /scannow y DISM.')
     '0x80070426' = @('El servicio no está iniciado', 'Inicie el servicio requerido (Windows Update, BITS, Servicios criptográficos) en services.msc.')
-    '0x8007042B' = @('El proceso terminó inesperadamente', 'Un proceso de setup se cerró inesperadamente; suele ser software de seguridad o un driver. Desinstálelos temporalmente.')
+    '0x8007042B' = @('El proceso terminó inesperadamente', 'Consulte el código extendido para identificar la operación. Con 0x4000D, revise qué archivo, aplicación o controlador impidió la migración de datos.')
     '0x8007045D' = @('Error de dispositivo de E/S', 'No se pudo leer o escribir en el disco o medio. Revise el estado del disco y los cables, y ejecute chkdsk.')
     '0x800704C7' = @('Operación cancelada por el usuario', 'La operación se canceló manualmente o por cierre de la ventana.')
     '0x800704CF' = @('Red no accesible', 'No hay conexión de red alcanzable. Revise adaptador, DNS y puerta de enlace.')
@@ -498,6 +502,8 @@ $script:CATALOGO_CODIGOS = @{
     '0x80240016' = @('Instalación no permitida ahora', 'Hay otra instalación en curso o un reinicio pendiente. Reinicie y reintente.')
     '0x80240019' = @('Conflicto de instalación exclusiva', 'Otra actualización exclusiva está instalándose. Espere a que termine.')
     '0x8024001E' = @('El servicio se está deteniendo', 'La operación se canceló porque el servicio se detuvo. Reinicie el servicio o el equipo.')
+    '0x8024002C' = @('Origen necesario para una actualización diferencial', 'El paquete diferencial requiere archivos de origen. Compruebe la disponibilidad del origen o del paquete completo.')
+    '0x8024002E' = @('Acceso a Windows Update deshabilitado', 'Revise el estado del servicio y la directiva de Windows Update. En equipos administrados, compruebe el origen de actualizaciones configurado.')
     '0x8024001F' = @('Sin conexión', 'Windows Update no tiene conexión. Revise la red.')
     '0x80240020' = @('Sin usuario interactivo', 'La operación requiere un usuario con sesión iniciada. Inicie sesión.')
     '0x80240022' = @('Todas las actualizaciones fallaron', 'Ninguna actualización se instaló correctamente. Revise los registros de Windows Update y ejecute DISM.')
@@ -601,8 +607,13 @@ function ConvertTo-ValorCodigo {
 
 function Get-ContextoCodigoError {
     param([string]$Codigo)
-    if (-not $Codigo) { return $null }
+    if ([string]::IsNullOrWhiteSpace($Codigo)) { return $null }
     $norm = $Codigo.Trim()
+    $val = ConvertTo-ValorCodigo $norm
+    if ($null -eq $val) {
+        return [pscustomobject]@{ Codigo = $norm; Nombre = 'Formato de código no válido'; Motivo = 'Introduzca de uno a ocho dígitos hexadecimales, con prefijo 0x opcional.'; Conocido = $false }
+    }
+    $norm = '0x{0:X8}' -f $val
     if (-not $script:INDICE_CODIGOS) {
         $script:INDICE_CODIGOS = @{}
         foreach ($k in $script:CATALOGO_CODIGOS.Keys) {
@@ -610,8 +621,7 @@ function Get-ContextoCodigoError {
             if ($null -ne $n) { $script:INDICE_CODIGOS[[uint32]$n] = $script:CATALOGO_CODIGOS[$k] }
         }
     }
-    $val = ConvertTo-ValorCodigo $norm
-    if ($null -ne $val -and $script:INDICE_CODIGOS.ContainsKey([uint32]$val)) {
+    if ($script:INDICE_CODIGOS.ContainsKey([uint32]$val)) {
         $v = $script:INDICE_CODIGOS[[uint32]$val]
         return [pscustomobject]@{ Codigo = $norm; Nombre = $v[0]; Motivo = $v[1]; Conocido = $true }
     }
@@ -681,11 +691,12 @@ function Invoke-DiagnosticoRollback {
         $confianza = [Math]::Min(97, [Math]::Round(($maxCategoria.Value / $totalPuntos) * 100))
     }
 
-    # Código de error más frecuente
-    if ($codigosEncontrados.Count -gt 0) {
-        $codigoPrincipal = $codigosEncontrados | Group-Object | Sort-Object Count -Descending |
-            Select-Object -First 1 -ExpandProperty Name
-    }
+    # Unificar las variantes de escritura antes de contar las apariciones.
+    $codigosOrdenados = @($codigosEncontrados | ForEach-Object {
+        $valor = ConvertTo-ValorCodigo $_
+        if ($null -ne $valor) { '0x{0:X8}' -f $valor }
+    } | Group-Object | Sort-Object -Property @{ Expression = 'Count'; Descending = $true }, Name)
+    if ($codigosOrdenados.Count) { $codigoPrincipal = $codigosOrdenados[0].Name }
 
     # Descripción detallada
     $descripcion = switch ($causaPrincipal) {
@@ -710,7 +721,7 @@ function Invoke-DiagnosticoRollback {
         CodigoError      = $codigoPrincipal
         NivelConfianza   = $nivelConfianza
         PorcentajeConf   = $confianza
-        CodigosDetectados = ($codigosEncontrados | Select-Object -Unique) -join ', '
+        CodigosDetectados = ($codigosOrdenados | Select-Object -ExpandProperty Name) -join ', '
         CategoriasDetectadas = $puntuaciones
         FechaAnalisis    = Get-Date
     }
@@ -793,7 +804,7 @@ function New-ReporteHtml {
     foreach ($k in $conteoLog.Keys) { [void]$todos.Add($k) }
     $diag = $script:DiagnosticoActual
     if ($diag) {
-        foreach ($m in [regex]::Matches(([string]$diag.CodigosDetectados + ' ' + [string]$diag.CodigoError), '0x[0-9A-Fa-f]{4,8}')) {
+        foreach ($m in [regex]::Matches(([string]$diag.CodigosDetectados + ' ' + [string]$diag.CodigoError), '\b0x[0-9A-Fa-f]{4,8}\b', 'IgnoreCase')) {
             [void]$todos.Add((& $normalizar $m.Value))
         }
     }

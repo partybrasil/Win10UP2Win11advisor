@@ -7,7 +7,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($ps1, [ref]$nul
 if ($errores) { throw "Errores de sintaxis: $errores" }
 $cat = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:CATALOGO_CODIGOS' }, $true)
 . ([scriptblock]::Create($cat.Extent.Text))
-foreach ($nombre in 'ConvertTo-ValorCodigo','Get-ContextoCodigoError','ConvertTo-JsonTexto','New-ReporteHtml','Export-Reportes') {
+foreach ($nombre in 'ConvertTo-ValorCodigo','Get-ContextoCodigoError','Invoke-DiagnosticoRollback','ConvertTo-JsonTexto','New-ReporteHtml','Export-Reportes') {
     $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $nombre }, $true)
     if (-not $fn) { throw "Falta la función $nombre" }
     . ([scriptblock]::Create($fn.Extent.Text))
@@ -18,6 +18,14 @@ New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
     $script:NOMBRE_APP = 'Test'; $script:VERSION_APP = '1'; $script:MotorPS = 'test'; $script:EsFallback51 = $false
     $script:INDICE_CODIGOS = $null
+    $script:PATRONES_ROLLBACK = @{}
+    $variantes = [System.Collections.Generic.List[PSObject]]::new()
+    foreach ($codigo in '0x0017', '0x00000017', '0x00000001') {
+        $variantes.Add([pscustomobject]@{ CodigoError = $codigo })
+    }
+    $diagnostico = Invoke-DiagnosticoRollback -Eventos $variantes
+    Assert ($diagnostico.CodigoError -ceq '0x00000017') 'Las variantes de un código deben sumar para elegir el principal'
+    Assert ($diagnostico.CodigosDetectados -ceq '0x00000017, 0x00000001') 'El diagnóstico debe listar códigos canónicos únicos'
     $script:DiagnosticoActual = [pscustomobject]@{ CausaPrincipal = 'Test'; Descripcion = 'Test'; CodigoError = '0x80070070'; NivelConfianza = 'Alta'; PorcentajeConf = 90; CodigosDetectados = '0x80070070'; CategoriasDetectadas = @{}; FechaAnalisis = Get-Date }
     $mensaje = ('e' * 4100) + "`r`nEVENTO_FINAL </script>"
     $linea = ('l' * 2100) + "`r`nLOG_FINAL </script>"
@@ -38,8 +46,7 @@ try {
     $d = $json | ConvertFrom-Json
     Assert ($d.eventos[0][5] -ceq "coincide $mensaje") 'El mensaje de evento no se conservó íntegro'
     Assert ($d.logs[0][4] -ceq "coincide $linea") 'La línea de log no se conservó íntegra'
-    Assert ($script:CATALOGO_CODIGOS.Count -eq 215) 'Cambió el tamaño esperado del catálogo'
-    Assert ($d.codigos.Count -eq 216 -and $d.detectados -eq 3) 'Catálogo o número de códigos detectados incorrecto'
+    Assert ($d.codigos.Count -eq ($script:CATALOGO_CODIGOS.Count + 1) -and $d.detectados -eq 3) 'Catálogo o número de códigos detectados incorrecto'
     foreach ($codigo in $script:CATALOGO_CODIGOS.Keys) {
         $canon = '0x{0:X8}' -f (ConvertTo-ValorCodigo $codigo)
         Assert (@($d.codigos | Where-Object { $_[0] -eq $canon -and $_[3] -eq 1 }).Count -eq 1) "Falta el código $canon"
@@ -58,7 +65,7 @@ try {
     $info.LineasSetupErr = @()
     $vacio = New-ReporteHtml -RutaDestino $tmp -Fecha (Get-Date) -InfoLog $info
     $jsonVacio = [regex]::Match([IO.File]::ReadAllText($vacio), '(?s)<script type="application/json" id="datos">(.*?)</script>').Groups[1].Value | ConvertFrom-Json
-    Assert ($jsonVacio.detectados -eq 0 -and $jsonVacio.codigos.Count -eq 215) 'El catálogo vacío debe tener 215 códigos y ningún detectado'
+    Assert ($jsonVacio.detectados -eq 0 -and $jsonVacio.codigos.Count -eq $script:CATALOGO_CODIGOS.Count) 'El informe vacío debe incluir todo el catálogo y ningún código detectado'
     $info | Add-Member -NotePropertyName RutaRollback -NotePropertyValue 'C:\Rollback'
     $info.LineasRollback = @(
         [pscustomobject]@{ Archivo = 'primero.log'; NumLinea = 1; Severidad = 'Error'; CodigoError = ''; Texto = 'Primer archivo' }
