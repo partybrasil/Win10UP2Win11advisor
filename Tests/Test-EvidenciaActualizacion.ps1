@@ -15,7 +15,7 @@ try {
     $marcaRollback = $fecha.AddMinutes(-1).ToString('yyyy-MM-dd HH:mm:ss')
     $sistema = "C:\Users\UsuarioPrueba\datos"
     $act = @("$viejo Error SP antiguo 0x80070070", "$inicio Info SP SetupHost::Initialize Downlevel") +
-        (@('Info SP relleno') * 1800) +
+        (@('Info SP relleno') * 299) + @("$hora Error SP intermedio 0x80070020") + (@('Info SP relleno') * 1500) +
         @("$hora Error MIG perfil $sistema 0x8007042B - 0x4000D", "$marcaRollback Info SP starting rollback")
     Set-Content -LiteralPath (Join-Path $panther 'setupact.log') -Value $act -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $panther 'setuperr.log') -Value @(
@@ -37,8 +37,13 @@ try {
     Set-Content -LiteralPath (Join-Path $panther 'prueba_APPRAISER_HumanReadable.xml') -Value @'
 <Inventory><Asset><Property Name="DT_ANY_FMC_BlockingApplication" Value="TRUE"/><Property Name="LowerCaseLongPathUnexpanded" Value="C:\Users\UsuarioPrueba\bloqueo.exe"/></Asset></Inventory>
 '@ -Encoding UTF8
-    Set-Content -LiteralPath (Join-Path $panther 'SetupDiagResults.xml') -Value @'
+    $archivoDiag = Join-Path $panther 'SetupDiagResults.xml'
+    Set-Content -LiteralPath $archivoDiag -Value @'
 <SetupDiag xmlns="urn:setupdiag"><ProfileName>FindSPFatalError</ProfileName><FailureDetails>Error 0x8007042B</FailureDetails></SetupDiag>
+'@ -Encoding UTF8
+    (Get-Item -LiteralPath $archivoDiag).LastWriteTime = $fecha.AddDays(10)
+    Set-Content -LiteralPath (Join-Path $panther 'miglog.xml') -Value @'
+<Migration><Object Status="Failed" Path="C:\Users\UsuarioPrueba\config.dat" ErrorCode="0x80070005"/></Migration>
 '@ -Encoding UTF8
     $destino = Join-Path $base 'salida'
     $Error.Clear()
@@ -58,6 +63,8 @@ try {
     Assert (@($informe.Fuentes | Where-Object { $_.Ruta -like '*CBS.log' -and $_.Estado -like 'Omitido*' }).Count -eq 1) 'CBS se debe omitir cuando falta un indicio relacionado'
     Assert (@($informe.Hallazgos | Where-Object Tipo -eq 'Durante la reversión').Count -gt 0) 'Falta la distinción de errores de reversión'
     Assert (@($informe.Hallazgos | Where-Object Codigo -eq '0x80070070').Count -eq 0) 'El informe mezcló dos intentos'
+    Assert (@($informe.Hallazgos | Where-Object { $_.Codigo -eq '0x80070020' -and $_.Linea -eq 302 }).Count -eq 1) 'Se omitió un error intermedio'
+    Assert (@($informe.Hallazgos | Where-Object { $_.Tipo -eq 'Migración (XML)' -and $_.Componente -match 'config\.dat' }).Count -eq 1) 'Se omitió el objeto fallido del XML de migración'
     $migracion = @($informe.Hallazgos | Where-Object Tipo -eq 'Migración')
     Assert ($migracion.Count -eq 2 -and $migracion[0].Apariciones -eq 2 -and $migracion[1].Linea -eq 1803) 'Falló la agrupación o se perdió la línea final'
     Assert ($migracion[0].Fase -match 'MIGRATE_DATA' -and $migracion[0].NotaRelacionada -match '1803' -and $migracion[0].Componente -match '\[oculto\]') 'Falta la fase, el objeto migrado o el contexto relacionado'
@@ -71,6 +78,18 @@ try {
     $informe3 = Get-Content -LiteralPath (Join-Path $comparado 'Evidencia_Actualizacion.json') -Raw | ConvertFrom-Json
     Assert (@($informe3.Comparacion | Where-Object { $_ -match 'Hallazgo nuevo.*0x800F081F' }).Count -eq 1) 'Falta el nuevo fallo en la comparación'
     Assert (@($informe3.Hallazgos | Where-Object Componente -eq 'Package_for_Prueba').Count -eq 1) 'Falta el paquete implicado de CBS'
+    $logsCronologia = Join-Path $base 'cronologia'
+    $pantherCronologia = Join-Path $logsCronologia 'Panther'
+    $rollbackCronologia = Join-Path $logsCronologia 'Rollback'
+    New-Item -ItemType Directory -Path $pantherCronologia,$rollbackCronologia -Force | Out-Null
+    $semanaAnterior = $fecha.AddDays(-7).ToString('yyyy-MM-dd HH:mm:ss')
+    Set-Content -LiteralPath (Join-Path $pantherCronologia 'setupact.log') -Value "$semanaAnterior Error SP 0xC1900204"
+    Set-Content -LiteralPath (Join-Path $rollbackCronologia 'setupact.log') -Value "$hora Error SP limpieza 0xC1900204"
+    & $app -ModoUI Diagnostico -CarpetaLogs $logsCronologia -Destino $comparado | Out-Null
+    $cronologia = Get-Content -LiteralPath (Join-Path $comparado 'Evidencia_Actualizacion.json') -Raw | ConvertFrom-Json
+    $hallazgoReversion = @($cronologia.Hallazgos | Where-Object Codigo -eq '0xC1900204')
+    Assert ($hallazgoReversion.Count -eq 1 -and $hallazgoReversion[0].Tipo -eq 'Durante la reversión' -and $hallazgoReversion[0].Hora -eq $hora) 'El intento se ancló en el Panther antiguo'
+    Assert ($cronologia.Conservar -notmatch '0xC1900204') 'Un código de reversión se presentó como rechazo de la opción de conservación'
     & {
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($app, [ref]$null, [ref]$null)
         $funcion = $ast.Find({
