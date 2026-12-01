@@ -29,6 +29,22 @@ if (-not $r.Error -and $r.Resultado.V -eq '21x2:42') { Write-Host 'OK   tarea en
 $r = Invoke-TareaConProgreso -Titulo 'test' -Script 'throw "boom"'
 if ($r.Error -match 'boom') { Write-Host 'OK   error de la tarea se propaga' } else { Write-Host "FAIL error no propagado: $($r.Error)"; $fallos++ }
 
+$lectores = @('Read-LogPantherStreaming', 'Get-EvidenciaActualizacion', 'Format-EvidenciaActualizacion')
+foreach ($lector in $lectores) {
+    $astLector = $ast.Find({
+        param($n)
+        $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $lector
+    }, $true)
+    . ([scriptblock]::Create($astLector.Extent.Text))
+}
+$r = Invoke-TareaConProgreso -Titulo 'Prueba de evidencia' -Funciones $lectores -Variables @{ Carpeta = $PSScriptRoot } -Script @'
+$evidencia = Get-EvidenciaActualizacion -Carpeta $Carpeta
+@{ Nivel = $evidencia.Nivel; Texto = (Format-EvidenciaActualizacion $evidencia) -join "`n" }
+'@
+if (-not $r.Error -and $r.Resultado.Nivel -match 'Datos insuficientes' -and $r.Resultado.Texto -match 'COBERTURA') {
+    Write-Host 'OK   diagnóstico y resumen de evidencia en el runspace de la GUI'
+} else { Write-Host "FAIL evidencia en la GUI: $($r.Error)"; $fallos++ }
+
 $cat = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:CATALOGO_CODIGOS' }, $true)
 $fc = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ContextoCodigoError' }, $true)
 $fv = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'ConvertTo-ValorCodigo' }, $true)

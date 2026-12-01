@@ -79,6 +79,43 @@ pwsh.exe -ExecutionPolicy Bypass -File ".\Win10UP2Win11advisor.ps1" -ModoUI CLI
 
 ## Ciclo automático completo
 
+El resumen del ciclo incluye evidencia de Windows Setup, una estimación del intervalo
+del intento y un resultado separado para **conservar archivos y aplicaciones**.
+Las fichas enlazan con el extracto correspondiente e indican la fuente, la línea
+y la fase cuando se pueden determinar. El informe detalla las fuentes que faltan
+o se leyeron parcialmente.
+
+![Ejemplo del informe HTML con datos de prueba](docs/evidencia-actualizacion.png)
+
+### Diagnóstico de una carpeta o medio de instalación
+
+```powershell
+# Analizar este equipo y comprobar un medio de Windows montado en D:
+pwsh -File .\Win10UP2Win11advisor.ps1 -ModoUI Diagnostico -Medio D:\ -Destino .\Diagnostico
+
+# Analizar una copia de logs sin consultar el equipo actual
+pwsh -File .\Win10UP2Win11advisor.ps1 -ModoUI Diagnostico -CarpetaLogs .\LogsCopiados -Destino .\Diagnostico -Anonimizar
+
+# Comparar otro intento con la captura anterior
+pwsh -File .\Win10UP2Win11advisor.ps1 -ModoUI Diagnostico -CarpetaLogs .\SegundoIntento -InformeAnterior .\Diagnostico\Evidencia_Actualizacion.json -Destino .\Comparacion
+```
+
+La carpeta de logs admite archivos en su raíz o en subcarpetas `Panther`,
+`Rollback` y `SetupDiag`. El diagnóstico genera HTML, texto y JSON. La opción
+`-Anonimizar` oculta nombres del equipo local y nombres de perfil en rutas de
+usuario reconocidas. Revisa el contenido antes de compartirlo.
+
+La comparación de edición, arquitectura e idioma base ayuda a explicar bloqueos
+de conservación. Confirma la opción **Conservar archivos personales y aplicaciones**
+en Windows Setup, iniciado desde la sesión de Windows. La herramienta lee resultados
+existentes de SetupDiag y del análisis de compatibilidad.
+
+[SetupDiag](https://learn.microsoft.com/en-us/windows/deployment/upgrade/setupdiag) ·
+[Logs de compatibilidad](https://learn.microsoft.com/en-us/troubleshoot/windows-client/setup-upgrade-and-drivers/use-windows-setup-compatibility-scan-logs-to-identify-blocking-issues) ·
+[Códigos de fase y operación](https://learn.microsoft.com/en-us/troubleshoot/windows-client/setup-upgrade-and-drivers/windows-10-upgrade-error-codes)
+
+### Análisis desde la interfaz
+
 Tanto en GUI como en CLI, el **ciclo automático completo** realiza en un solo paso:
 
 1. **Escaneo** del canal `WindowsUpdateClient/Operational` (hasta 500 eventos, últimos 90 días)

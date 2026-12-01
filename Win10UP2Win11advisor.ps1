@@ -7,8 +7,18 @@
     y reversión automática (rollback) de Windows 10 (Pro/Home) a Windows 11 (Pro/Home).
     Solo lectura — no modifica ni elimina archivos del sistema.
 .PARAMETER ModoUI
-    Modo de interfaz a lanzar directamente: 'GUI' o 'CLI'.
+    Modo de ejecución: 'GUI', 'CLI' o 'Diagnostico'.
     Si se omite, se muestra el popup de selección al arrancar.
+.PARAMETER CarpetaLogs
+    Carpeta de logs copiados para analizar en modo Diagnostico.
+.PARAMETER Medio
+    Unidad o carpeta del medio de instalación para comparar con el sistema activo.
+.PARAMETER InformeAnterior
+    Archivo Evidencia_Actualizacion.json para comparar dos intentos.
+.PARAMETER Destino
+    Carpeta de salida del modo Diagnostico.
+.PARAMETER Anonimizar
+    Oculta nombres del equipo local y componentes de rutas de perfil reconocidos.
 .NOTES
     Versión     : 1.0.1
     Fecha       : 2026-11-30
@@ -18,8 +28,13 @@
 
 # FIX 1: param() al inicio del script para permitir paso de parámetros en irm | iex y -File
 param(
-    [ValidateSet('GUI','CLI','')]
-    [string]$ModoUI = ''
+    [ValidateSet('GUI','CLI','Diagnostico','')]
+    [string]$ModoUI = '',
+    [string]$CarpetaLogs,
+    [string]$Medio,
+    [string]$InformeAnterior,
+    [string]$Destino,
+    [switch]$Anonimizar
 )
 
 # ============================================================
@@ -44,10 +59,11 @@ $script:RUTAS_ROLLBACK = @(
 
 # Patrones de diagnóstico de rollback
 $script:PATRONES_ROLLBACK = @{
-    'Driver/Controlador'      = @('0xC1900101', 'driver', 'DRIVER_', 'dxgkrnl', 'nvlddmkm', 'igdkmd', 'atikmpag', 'iusb3hub', 'RollbackFailure')
-    'TPM/SecureBoot'          = @('TPM', 'SecureBoot', 'Secure Boot', 'tpm.sys', 'BitLocker')
-    'Espacio en disco'        = @('0x80070070', 'disk space', 'espacio', 'DiskSpaceError')
-    'Compatibilidad hardware'  = @('0xC1900208', 'HardBlocker', 'SoftBlocker', 'CompatibilityCheck')
+    'Driver/Controlador'      = @('0xC1900101', 'driver', 'DRIVER_', 'dxgkrnl', 'nvlddmkm', 'igdkmd', 'atikmpag', 'iusb3hub')
+    'TPM/SecureBoot'          = @('TPM', 'SecureBoot', 'Secure Boot', 'tpm.sys')
+    'Espacio en disco'        = @('0x80070070', '0xC190020E', 'disk space', 'espacio insuficiente', 'DiskSpaceError')
+    'Compatibilidad hardware' = @('0xC1900200', 'MOSETUP_E_COMPAT_SYSREQ_BLOCK')
+    'Compatibilidad de apps'  = @('0xC1900208', 'MOSETUP_E_COMPAT_INSTALLREQ_BLOCK')
     'Error OOBE/FirstBoot'    = @('OOBE_BOOT', 'FIRST_BOOT', 'oobeSystem', 'FirstBoot')
     'Error MoSetup'           = @('MoSetup', 'mosetup', 'MOSETUP_', 'CSetupManager')
     'Reversión general'       = @('Rollback', 'rollback', 'ROLLBACK_', 'RollbackComplete', 'RevertPending')
@@ -85,7 +101,7 @@ function Test-EsAdministrador {
 }
 
 function Invoke-AutoElevacion {
-    param([string]$ModoUI = '')
+    param([string]$ModoUI = '', [System.Collections.IDictionary]$Opciones)
 
     if (Test-EsAdministrador) { return $true }
 
@@ -100,6 +116,16 @@ function Invoke-AutoElevacion {
 
     $argumento = "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
     if ($ModoUI) { $argumento += " -ModoUI $ModoUI" }
+    foreach ($clave in $Opciones.Keys) {
+        $valor = $Opciones[$clave]
+        if ($valor -is [switch]) {
+            if ($valor) { $argumento += " -$clave" }
+        } elseif ($valor) {
+            # Las rutas de Windows no contienen comillas. Duplicar las barras al final antes del cierre.
+            if ($valor.Contains('"')) { throw 'La ruta contiene comillas.' }
+            $argumento += " -$clave `"$(($valor -replace '(\\+)$', '$1$1'))`""
+        }
+    }
 
     # Intentar con pwsh.exe primero — FIX 2: sin operador ?. (PS 5.1 compatible)
     $pwshCmd  = Get-Command 'pwsh.exe' -ErrorAction SilentlyContinue
@@ -257,18 +283,34 @@ function Get-RutaLogActiva {
 function Read-LogPantherStreaming {
     param(
         [string]$RutaArchivo,
-        [int]$MaxLineas = 10000
+        [ValidateRange(1,100000)][int]$MaxLineas = 10000,
+        [ValidateRange(0,100000)][int]$Ultimas = 0
     )
 
     $lineas = [System.Collections.Generic.List[PSObject]]::new()
-    if (-not (Test-Path $RutaArchivo)) { return $lineas }
+    $lector = $null
+    $flujo = $null
 
     try {
-        $lector = [System.IO.StreamReader]::new($RutaArchivo, [System.Text.Encoding]::UTF8, $true, 65536)
+        $compartir = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $flujo = [IO.FileStream]::new($RutaArchivo, [IO.FileMode]::Open, [IO.FileAccess]::Read, $compartir, 65536, [IO.FileOptions]::SequentialScan)
+        $lector = [IO.StreamReader]::new($flujo, [Text.Encoding]::UTF8, $true, 65536)
+        $inicio = [Collections.Generic.List[object]]::new()
+        $final = [Collections.Generic.Queue[object]]::new()
         $numLinea = 0
-        while (-not $lector.EndOfStream -and $numLinea -lt $MaxLineas) {
+        while (-not $lector.EndOfStream -and ($numLinea -lt $MaxLineas -or $Ultimas)) {
             $linea = $lector.ReadLine()
             $numLinea++
+            if ($numLinea -le $MaxLineas) {
+                $inicio.Add(@($numLinea, $linea))
+            } else {
+                if ($final.Count -eq $Ultimas) { [void]$final.Dequeue() }
+                $final.Enqueue(@($numLinea, $linea))
+            }
+        }
+        foreach ($fila in ($inicio.ToArray() + $final.ToArray())) {
+            $numLinea = $fila[0]
+            $linea = $fila[1]
 
             # Determinar severidad de la línea
             $severidad = 'Información'
@@ -295,8 +337,6 @@ function Read-LogPantherStreaming {
                 CodigoError = $codigoError
             })
         }
-        $lector.Close()
-        $lector.Dispose()
     } catch {
         $lineas.Add([PSCustomObject]@{
             Archivo     = [IO.Path]::GetFileName($RutaArchivo)
@@ -305,6 +345,9 @@ function Read-LogPantherStreaming {
             Severidad   = 'Error'
             CodigoError = ''
         })
+    } finally {
+        if ($lector) { $lector.Dispose() }
+        elseif ($flujo) { $flujo.Dispose() }
     }
 
     return $lineas
@@ -636,7 +679,8 @@ function Invoke-DiagnosticoRollback {
         [System.Collections.Generic.List[PSObject]]$Eventos,
         [System.Collections.Generic.List[PSObject]]$LineasSetupErr,
         [System.Collections.Generic.List[PSObject]]$LineasSetupAct,
-        [System.Collections.Generic.List[PSObject]]$LineasRollback
+        [System.Collections.Generic.List[PSObject]]$LineasRollback,
+        $Evidencia
     )
 
     $puntuaciones = @{}
@@ -654,6 +698,7 @@ function Invoke-DiagnosticoRollback {
 
     # Analizar eventos
     foreach ($ev in $Eventos) {
+        if ($Evidencia -and $Evidencia.Inicio -and ($ev.Hora -lt $Evidencia.Inicio -or $ev.Hora -gt $Evidencia.Fin.AddHours(2))) { continue }
         if ($ev.CodigoError) { $codigosEncontrados.Add($ev.CodigoError) }
         foreach ($categoria in $script:PATRONES_ROLLBACK.Keys) {
             if (& $buscarEnTexto $ev.Mensaje $script:PATRONES_ROLLBACK[$categoria]) {
@@ -670,6 +715,11 @@ function Invoke-DiagnosticoRollback {
     if ($LineasRollback) { $todasLineas += $LineasRollback }
 
     foreach ($linea in $todasLineas) {
+        if ($Evidencia -and $Evidencia.Inicio -and $linea.Texto -match '^\s*(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})') {
+            $fechaLinea = "$($Matches[1]) $($Matches[2])"
+            if ($fechaLinea -lt $Evidencia.Inicio.ToString('yyyy-MM-dd HH:mm:ss') -or
+                $fechaLinea -gt $Evidencia.Fin.AddHours(2).ToString('yyyy-MM-dd HH:mm:ss')) { continue }
+        }
         if ($linea.CodigoError) { $codigosEncontrados.Add($linea.CodigoError) }
         foreach ($categoria in $script:PATRONES_ROLLBACK.Keys) {
             if (& $buscarEnTexto $linea.Texto $script:PATRONES_ROLLBACK[$categoria]) {
@@ -697,22 +747,27 @@ function Invoke-DiagnosticoRollback {
         if ($null -ne $valor) { '0x{0:X8}' -f $valor }
     } | Group-Object | Sort-Object -Property @{ Expression = 'Count'; Descending = $true }, Name)
     if ($codigosOrdenados.Count) { $codigoPrincipal = $codigosOrdenados[0].Name }
+    if ($Evidencia) {
+        $codigoConEvidencia = $Evidencia.Hallazgos | Where-Object { $_.Peso -ge 65 -and $_.Codigo } | Select-Object -First 1
+        if ($codigoConEvidencia) { $codigoPrincipal = $codigoConEvidencia.Codigo }
+    }
 
     # Descripción detallada
     $descripcion = switch ($causaPrincipal) {
         'Driver/Controlador'      { "Fallo en driver o controlador de hardware durante la actualización. El sistema revertió a Windows 10 debido a un controlador incompatible o que causó inestabilidad." }
-        'TPM/SecureBoot'          { "Problema con TPM 2.0 o Secure Boot. Windows 11 requiere TPM 2.0 y Secure Boot habilitado. Verificar BIOS/UEFI." }
-        'Espacio en disco'        { "Espacio insuficiente en disco para completar la actualización. Se necesitan al menos 20 GB libres." }
+        'TPM/SecureBoot'          { "Se encontraron indicios relacionados con TPM o Secure Boot. Compruebe los requisitos en el informe de compatibilidad de Setup." }
+        'Espacio en disco'        { "Se encontraron indicios de espacio insuficiente. Identifique la unidad o partición indicada por Setup." }
         'Compatibilidad hardware'  { "Bloqueo de compatibilidad de hardware. El equipo no cumple uno o más requisitos de Windows 11." }
+        'Compatibilidad de apps' { "Setup registró indicios de incompatibilidad de software. Vea los archivos de compatibilidad para identificar la aplicación." }
         'Error OOBE/FirstBoot'    { "Fallo durante la fase de configuración inicial (OOBE) o primer arranque de Windows 11, forzando la reversión." }
         'Error MoSetup'           { "Error en el motor de configuración (MoSetup). Puede indicar archivos de actualización corruptos o incompletos." }
         'Reversión general'       { "Proceso de reversión (rollback) detectado en los logs. La causa exacta requiere análisis adicional de los registros." }
         default                   { "No se detectó una causa clara de rollback. Es posible que los logs de actualización no estén disponibles o hayan sido eliminados." }
     }
 
-    $nivelConfianza = if ($confianza -ge 80) { "Alta ($confianza%)" }
-                      elseif ($confianza -ge 50) { "Media ($confianza%)" }
-                      elseif ($confianza -gt 0)  { "Baja ($confianza%)" }
+    $nivelConfianza = if ($confianza -ge 80) { "Alta" }
+                      elseif ($confianza -ge 50) { "Media" }
+                      elseif ($confianza -gt 0)  { "Baja" }
                       else                       { "Sin datos" }
 
     $diagnostico = [PSCustomObject]@{
@@ -724,6 +779,7 @@ function Invoke-DiagnosticoRollback {
         CodigosDetectados = ($codigosOrdenados | Select-Object -ExpandProperty Name) -join ', '
         CategoriasDetectadas = $puntuaciones
         FechaAnalisis    = Get-Date
+        Evidencia        = $Evidencia
     }
 
     $script:DiagnosticoActual = $diagnostico
@@ -733,6 +789,436 @@ function Invoke-DiagnosticoRollback {
 # ============================================================
 # REGIÓN: GENERACIÓN DE REPORTES
 # ============================================================
+function Get-ComprobacionesEquipo {
+    param([string]$Medio, [System.Collections.IDictionary]$Comprobaciones)
+
+    $comprobaciones['TPM'] = try {
+        $tpm = @(Get-CimInstance -Namespace root\CIMV2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction Stop)
+        if (-not $tpm.Count) { 'TPM no detectado por Windows' }
+        elseif ($tpm[0].SpecVersion -match '^2\.0(?:\s*,|$)') { "TPM 2.0 detectado · $($tpm[0].SpecVersion)" }
+        else { "Versión detectada: $($tpm[0].SpecVersion) · comprobar requisito de TPM 2.0" }
+    } catch { 'Consulta no disponible' }
+    $comprobaciones['Secure Boot'] = try { if (Confirm-SecureBootUEFI -ErrorAction Stop) { 'Activado' } else { 'Desactivado' } } catch { 'Consulta no disponible' }
+    $comprobaciones['Firmware'] = try {
+        $firmware = (Get-ComputerInfo -Property BiosFirmwareType -ErrorAction Stop).BiosFirmwareType
+        if ($firmware) { [string]$firmware } else { 'Consulta no disponible' }
+    } catch { 'Consulta no disponible' }
+    $comprobaciones['CPU'] = try {
+        $cpu = @(Get-CimInstance Win32_Processor -ErrorAction Stop)
+        if ($cpu.Count) { (($cpu | ForEach-Object Name) -join ', ') + ' · compatibilidad según el análisis de Setup' }
+        else { 'CPU no detectada por la consulta' }
+    } catch { 'Consulta no disponible' }
+    $comprobaciones['Particiones'] = try {
+        (Get-Partition -ErrorAction Stop | Where-Object { $_.IsSystem -or $_.IsBoot } | ForEach-Object {
+            $particion = $_
+            $volumen = Get-Volume -Partition $_ -ErrorAction SilentlyContinue
+            $espacio = if ($volumen) { '{0:N1} MiB libres' -f ($volumen.SizeRemaining / 1MB) } else { 'espacio libre no disponible' }
+            "Disco $($particion.DiskNumber), partición $($particion.PartitionNumber) · $espacio"
+        }) -join ' | '
+    } catch { 'Consulta no disponible' }
+    if ($Medio) {
+        try {
+            $imagen = @('install.wim','install.esd' | ForEach-Object { Join-Path $Medio "sources\$_" } |
+                Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
+            if (-not $imagen.Count) { throw 'El medio no contiene sources\install.wim ni sources\install.esd.' }
+            Import-Module Dism -ErrorAction Stop
+            $edicion = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name EditionID -ErrorAction Stop
+            $idiomaHex = Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\Language' -Name InstallLanguage -ErrorAction Stop
+            $idioma = [Globalization.CultureInfo]::GetCultureInfo([Convert]::ToInt32($idiomaHex,16)).Name
+            $arquitectura = [Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITEW6432')
+            if (-not $arquitectura) { $arquitectura = $env:PROCESSOR_ARCHITECTURE }
+            $indices = @(Get-WindowsImage -ImagePath $imagen[0] -ErrorAction Stop | ForEach-Object {
+                Get-WindowsImage -ImagePath $imagen[0] -Index $_.ImageIndex -ErrorAction Stop
+            })
+            $destinos = @($indices | Where-Object { $_.EditionId -eq $edicion -and ([version]$_.Version).Build -ge 22000 })
+            $arquitecturas = @($arquitectura, @{ AMD64 = '9'; ARM64 = '12'; X86 = '0' }[$arquitectura])
+            $compatibles = @($destinos | Where-Object { [string]$_.Architecture -in $arquitecturas })
+            $comprobaciones['Edición'] = "Origen: $edicion · índices coincidentes: $($destinos.Count)"
+            $comprobaciones['Arquitectura'] = "Origen: $arquitectura · destino: $(($destinos | ForEach-Object Architecture) -join ', ')"
+            $comprobaciones['Idioma base'] = "Origen: $idioma · destino: $(($destinos | ForEach-Object DefaultLanguage) -join ', ')"
+            $validacionMedio = if (-not $destinos.Count) { "El medio no ofrece Windows 11 para la edición instalada ($edicion)." }
+                elseif (-not $compatibles.Count) { 'La arquitectura de la imagen no coincide con la del sistema.' }
+                elseif (-not @($compatibles | Where-Object DefaultLanguage -eq $idioma).Count) { 'El idioma base de la imagen no coincide con el del sistema.' }
+                else { 'Coinciden edición, arquitectura e idioma base. Confirme la opción de conservación en Setup.' }
+            $comprobaciones['Medio de instalación'] = $validacionMedio
+        } catch { $comprobaciones['Medio de instalación'] = "Consulta no disponible: $($_.Exception.Message)" }
+    }
+}
+
+function Get-EvidenciaActualizacion {
+    param([string]$Carpeta, [string]$Medio, [string]$InformeAnterior, [switch]$Anonimizar, $Eventos)
+
+    $fuentes = [Collections.Generic.List[object]]::new()
+    $hallazgos = [Collections.Generic.List[object]]::new()
+    $comprobaciones = [ordered]@{}
+    $patronHora = '^\s*(?<hora>\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})'
+    $registrar = {
+        param($tipo, $detalle, $ruta, $linea, $hora, $codigo, $extendido, $fase, [int]$peso, $componente)
+        $hallazgos.Add([pscustomobject]@{
+            Tipo = $tipo; Detalle = $detalle; Archivo = $ruta; Linea = $linea; Hora = $hora
+            Codigo = $codigo; Extendido = $extendido; Fase = $fase; Peso = $peso; Componente = $componente
+        })
+    }
+
+    $raices = if ($Carpeta) {
+        $Carpeta
+        foreach ($subcarpeta in 'Panther', 'Rollback', 'SetupDiag') {
+            $ruta = Join-Path $Carpeta $subcarpeta
+            if (Test-Path -LiteralPath $ruta -PathType Container) { $ruta }
+        }
+    } else {
+        @(
+            (Join-Path $env:SystemDrive '$Windows.~BT\Sources\Panther')
+            (Join-Path $env:SystemDrive '$Windows.~BT\Sources\Rollback')
+            (Join-Path $env:windir 'Panther')
+            (Join-Path $env:windir 'Panther\Rollback')
+            (Join-Path $env:windir 'Logs\SetupDiag')
+        )
+    }
+    $archivos = foreach ($raiz in $raices) {
+        try {
+            Get-ChildItem -LiteralPath $raiz -File -ErrorAction Stop
+            $fuentes.Add([pscustomobject]@{ Ruta = $raiz; Estado = 'Accesible' })
+        } catch {
+            $estado = if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { 'Ausente' } else { 'Inaccesible' }
+            $fuentes.Add([pscustomobject]@{ Ruta = $raiz; Estado = $estado })
+        }
+    }
+
+    if (-not $Carpeta) {
+        $archivos = @($archivos | Where-Object { $_ })
+        foreach ($relativa in 'Logs\MoSetup\BlueBox.log', 'INF\setupapi.dev.log', 'Logs\CBS\CBS.log') {
+            $ruta = Join-Path $env:windir $relativa
+            try { $archivos += Get-Item -LiteralPath $ruta -ErrorAction Stop } catch {
+                $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = [string]$_.CategoryInfo.Category })
+            }
+        }
+        try {
+            $resultado = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\Setup\SetupDiag\Results' -ErrorAction Stop
+            $texto = ($resultado.PSObject.Properties | Where-Object { $_.Name -match 'Rule|Failure|Phase|Operation|Error' } |
+                ForEach-Object { '{0} = {1}' -f $_.Name, $_.Value }) -join ' · '
+            if ($texto) { & $registrar 'SetupDiag (Registro, fecha sin confirmar)' $texto $resultado.PSPath 0 '' '' '' '' 40 }
+        } catch {
+            $fuentes.Add([pscustomobject]@{ Ruta = 'HKLM:\SYSTEM\Setup\SetupDiag\Results'; Estado = [string]$_.CategoryInfo.Category })
+        }
+    }
+
+    # Anclar el intento en los registros de Setup, antes de consultar fuentes auxiliares.
+    $logs = @($archivos | Where-Object { $_.Name -match '^(setupact|setuperr)\.log$' } |
+        Sort-Object @{ Expression = { $_.Directory.Name -eq 'Rollback' } }, @{ Expression = { $_.Name -ne 'setupact.log' } }, @{ Expression = 'LastWriteTime'; Descending = $true })
+    $inicio = $null
+    $fin = $null
+    $datosLog = @{}
+    foreach ($archivo in $logs) {
+        $lectura = @(Read-LogPantherStreaming -RutaArchivo $archivo.FullName -MaxLineas 200 -Ultimas 1500)
+        $datosLog[$archivo.FullName] = $lectura
+        if (-not $fin) {
+            $fechas = @($lectura | ForEach-Object {
+                if ($_.Texto -match $patronHora) {
+                    $fecha = [datetime]::MinValue
+                    if ([datetime]::TryParseExact(($Matches.hora -replace 'T',' '), 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$fecha)) { $fecha }
+                }
+            } | Sort-Object)
+            if ($fechas.Count) {
+                $fin = $fechas[-1]
+                $inicio = $fin.AddDays(-2)
+                $arranque = @($lectura | Where-Object { $_.Texto -match 'SetupHost::Initialize|SetupHost.*Command Line|SetupManager::Execute' -and $_.Texto -match $patronHora } | Select-Object -Last 1)
+                if ($arranque.Count -and $arranque[0].Texto -match $patronHora) {
+                    $fecha = [datetime]::MinValue
+                    if ([datetime]::TryParseExact(($Matches.hora -replace 'T',' '), 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$fecha)) { $inicio = $fecha }
+                }
+            }
+        }
+    }
+    $contexto = @{}
+    $modoInicio = 'Origen del inicio sin determinar'
+    $resultadoScan = ''
+    $momentoReinicio = $null
+    $operaciones = @{
+        '02' = 'DOWNLOAD_UPDATES'; '03' = 'INSTALL_UPDATES'; '07' = 'INSTALL_DRIVERS'; '0C' = 'APPLY_IMAGE'
+        '0D' = 'MIGRATE_DATA'; '10' = 'ADD_DRIVER'; '17' = 'BOOT'; '18' = 'SYSPREP'
+        '19' = 'OOBE'; '1E' = 'PRE_OOBE'; '1F' = 'POST_OOBE'
+    }
+    $candidatos = @($archivos | Where-Object {
+        $_.Name -match '^(setupact|setuperr|BlueBox|setupapi\.dev|CBS)\.log$' -or
+        $_.Name -match '^(CompatData.*\.xml|SetupDiagResults\.xml|.*_APPRAISER_HumanReadable\.xml|miglog\.xml|setupmem\.dmp)$' -or
+        ($_.Directory.Name -eq 'Rollback' -and $_.Extension -eq '.log')
+    } | Sort-Object @{ Expression = {
+        if ($_.Name -in 'setuperr.log','setupact.log') { 0 }
+        elseif ($_.Name -in 'setupapi.dev.log','CBS.log') { 2 }
+        else { 1 }
+    } }, LastWriteTime)
+    foreach ($archivo in $candidatos) {
+        $ruta = $archivo.FullName
+        if ($archivo.Name -eq 'setupmem.dmp') {
+            $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = 'Volcado localizado' })
+            & $registrar 'Volcado de Setup' 'Se encontró un volcado. Consulte el resultado de SetupDiag para ver si fue interpretado.' $ruta 0 '' '' '' '' 10
+            continue
+        }
+        if (($archivo.Name -eq 'CBS.log' -and (-not $inicio -or -not @($hallazgos | Where-Object { $_.Codigo -match '^0x800F' }).Count)) -or
+            ($archivo.Name -eq 'setupapi.dev.log' -and -not @($hallazgos | Where-Object { $_.Codigo -eq '0xC1900101' -or $_.Tipo -eq 'Controlador' }).Count)) {
+            $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = 'Omitido: sin indicios relacionados' })
+            continue
+        }
+        if ($archivo.Extension -eq '.xml') {
+            if ($inicio -and ($archivo.LastWriteTime -lt $inicio.AddHours(-1) -or $archivo.LastWriteTime -gt $fin.AddHours(12))) {
+                $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = 'Fuera de la ventana del intento' })
+                continue
+            }
+            $lectorXml = $null
+            try {
+                $opciones = [Xml.XmlReaderSettings]::new()
+                $opciones.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+                $opciones.XmlResolver = $null
+                $opciones.MaxCharactersInDocument = 32MB
+                $lectorXml = [Xml.XmlReader]::Create($ruta, $opciones)
+                $doc = [Xml.XmlDocument]::new()
+                $doc.XmlResolver = $null
+                $doc.Load($lectorXml)
+                if ($archivo.Name -eq 'SetupDiagResults.xml') {
+                    $nodos = $doc.SelectNodes("//*[local-name()='ProfileName' or local-name()='FailureData' or local-name()='FailureDetails' or local-name()='LastPhase' or local-name()='LastOperation' or local-name()='Error' or local-name()='LogErrorLine' or local-name()='DeviceDriverInfo']")
+                    $detalle = ($nodos | ForEach-Object { '{0}: {1}' -f $_.LocalName, $_.InnerText }) -join ' · '
+                    $inicioXml = $doc.SelectSingleNode("//*[local-name()='UpgradeStartTime']")
+                    $fechaXml = [datetime]::MinValue
+                    if ($inicio -and $inicioXml -and [datetime]::TryParse($inicioXml.InnerText, [ref]$fechaXml) -and
+                        ($fechaXml -lt $inicio.AddHours(-2) -or $fechaXml -gt $fin.AddHours(2))) {
+                        $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = 'SetupDiag corresponde a otro intento' })
+                        continue
+                    }
+                    if ($detalle) {
+                        $codigoDiag = ''
+                        $faseDiag = ''
+                        if ($detalle -match '(?i)\b0x([0-9a-f]{8})\b') { $codigoDiag = '0x' + $Matches[1].ToUpperInvariant() }
+                        if ($detalle -match '(?i)(?:LastPhase|Last Setup Phase)\s*[:=]\s*([\w ]+)') { $faseDiag = $Matches[1].Trim() }
+                        & $registrar 'SetupDiag' $detalle $ruta 0 '' $codigoDiag '' $faseDiag 100
+                    }
+                } elseif ($archivo.Name -like 'CompatData*') {
+                    foreach ($nodo in $doc.SelectNodes('//*[@BlockingType or @BlockMigration]')) {
+                        $bloqueo = $nodo.GetAttribute('BlockingType')
+                        if ($bloqueo -notin 'Hard','Soft' -and $nodo.GetAttribute('BlockMigration') -ne 'True') { continue }
+                        $objeto = $nodo.SelectSingleNode("ancestor-or-self::*[local-name()='Program' or local-name()='DriverPackage' or local-name()='HardwareItem'][1]")
+                        if (-not $objeto) { $objeto = $nodo.ParentNode }
+                        $tipo = switch ($objeto.LocalName) {
+                            'DriverPackage' { 'Controlador' }
+                            'HardwareItem' { 'Compatibilidad de hardware' }
+                            default { 'Compatibilidad' }
+                        }
+                        $detalle = ($objeto.Attributes | ForEach-Object { '{0}={1}' -f $_.Name, $_.Value }) -join ' · '
+                        $peso = if ($bloqueo -eq 'Hard') { 95 } elseif ($nodo.GetAttribute('BlockMigration') -eq 'True') { 70 } else { 35 }
+                        & $registrar -Tipo $tipo -Detalle "$bloqueo $detalle $($nodo.GetAttribute('Message'))" -Ruta $ruta -Fase 'DOWNLEVEL' -Peso $peso -Componente $detalle
+                    }
+                } elseif ($archivo.Name -like '*_APPRAISER_HumanReadable.xml') {
+                    foreach ($marca in $doc.SelectNodes("//*[@Name='DT_ANY_FMC_BlockingApplication' and @Value='TRUE']")) {
+                        $rutaApp = $marca.SelectSingleNode("ancestor::*[.//*[@Name='LowerCaseLongPathUnexpanded']][1]//*[@Name='LowerCaseLongPathUnexpanded']")
+                        if ($rutaApp) {
+                            $aplicacion = $rutaApp.GetAttribute('Value')
+                            & $registrar -Tipo 'Aplicación bloqueante' -Detalle $aplicacion -Ruta $ruta -Fase 'DOWNLEVEL' -Peso 95 -Componente $aplicacion
+                        }
+                    }
+                } else {
+                    $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = 'XML de migración disponible' })
+                }
+                $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = 'Leído' })
+            } catch {
+                $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = "XML ilegible: $($_.Exception.Message)" })
+            } finally { if ($lectorXml) { $lectorXml.Dispose() } }
+            continue
+        }
+
+        $filas = @(if ($datosLog.ContainsKey($ruta)) { $datosLog[$ruta] } else {
+            Read-LogPantherStreaming -RutaArchivo $ruta -MaxLineas 100 -Ultimas 800
+        })
+        $estado = if (@($filas | Where-Object NumLinea -eq 0).Count) { 'Inaccesible' }
+                  elseif ($filas.Count -gt 1 -and $filas[-1].NumLinea -gt $filas.Count) { 'Extracto: inicio y final' }
+                  else { 'Leído' }
+        $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = $estado })
+        $enReversion = $archivo.Directory.Name -eq 'Rollback'
+        $faseIntento = ''
+        $seccionInf = ''
+        $horaInf = ''
+        $esScanOnly = $false
+        foreach ($fila in $filas) {
+            $texto = $fila.Texto
+            $hora = ''
+            if ($texto -match $patronHora) {
+                $hora = $Matches.hora -replace 'T',' '
+                $fecha = [datetime]::MinValue
+                if (-not [datetime]::TryParseExact($hora, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$fecha)) { continue }
+                if ($inicio -and ($fecha -lt $inicio -or $fecha -gt $fin.AddHours(2))) { continue }
+            } elseif ($inicio -and $archivo.Name -eq 'CBS.log') { continue }
+            if ($texto -match '^(?:<<<|>>>).*Section (?:end|start)') { $seccionInf = '' }
+            if ($texto -match '^[>]{3}.*\.inf') { $seccionInf = $texto.Trim() }
+            if ($archivo.Name -eq 'setupapi.dev.log' -and $texto -match '^>>>\s+Section start\s+(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})') {
+                $horaInf = $Matches[1] -replace '/', '-'
+            }
+            if ($archivo.Name -eq 'setupapi.dev.log' -and $inicio -and $horaInf) {
+                if ($horaInf -lt $inicio.ToString('yyyy-MM-dd HH:mm:ss') -or $horaInf -gt $fin.AddHours(2).ToString('yyyy-MM-dd HH:mm:ss')) { continue }
+                $hora = $horaInf
+            }
+            if ($texto -match '(?i)\b(DOWNLEVEL|SAFE_OS|FIRST_BOOT|SECOND_BOOT|PRE_OOBE|MIGRATE_DATA)\b') { $faseIntento = $Matches[1].ToUpperInvariant() }
+            if ($hora -and $archivo.Name -eq 'setupact.log' -and $texto -match '(?i)\b(?:requesting|initiating|starting|triggering)\s+(?:a\s+)?reboot\b') {
+                if (-not $momentoReinicio -or $fecha -gt $momentoReinicio) { $momentoReinicio = $fecha }
+            }
+            if ($texto -match '(?i)\b(initiating|starting|entering)\b.{0,30}\brollback\b') {
+                $enReversion = $true
+                continue
+            }
+            if ($texto -match '(?i)\bDownlevel\b.*(?:SetupHost|setup\.exe)|(?:SetupHost|setup\.exe).*\bDownlevel\b') { $modoInicio = 'Inicio desde Windows indicado por Setup' }
+            if ($archivo.Name -eq 'setupact.log' -and $hora) {
+                if (-not $contexto.ContainsKey($hora)) { $contexto[$hora] = [Collections.Generic.List[object]]::new() }
+                if ($contexto[$hora].Count -lt 5) { $contexto[$hora].Add([pscustomobject]@{ Ruta = $ruta; Fila = $fila }) }
+            }
+            $codigo = ''
+            $extendido = ''
+            if ($texto -match '(?i)\b(0x[8C][0-9A-F]{7})\s*[-–,/ ]+\s*(0x[1-6][0-9A-F]{4})\b') {
+                $codigo = '0x' + $Matches[1].Substring(2).ToUpperInvariant()
+                $extendido = '0x' + $Matches[2].Substring(2).ToUpperInvariant()
+            } elseif ($fila.CodigoError -match '(?i)^0x[8C][0-9A-F]{7}$') { $codigo = '0x' + $fila.CodigoError.Substring(2).ToUpperInvariant() }
+            if ($texto -match '(?i)/compat\s+scanonly|\bScanOnly\b') { $esScanOnly = $true }
+            $scan = $fila.CodigoError -eq '0xC1900210' -or
+                (($fila.CodigoError -in '0xC1900204','0xC1900208','0xC1900200','0xC190020E') -and
+                ($esScanOnly -or $texto -match 'compatibility scan'))
+            if ($scan) {
+                $resultadoScan = "$hora · $($fila.CodigoError)"
+                if ($texto -match '(?i)[a-z]:\\[^"<>|\r\n]*?setup\.exe\b') { $resultadoScan += " · $($Matches[0])" }
+            }
+            if ($fila.NumLinea -eq 0 -or (-not $scan -and -not $codigo -and
+                $texto -notmatch '(?i)^(?:\s*\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?[, ]*)?\s*(?:Error\b|\[ERROR\]|Fatal\b|!!!)')) { continue }
+            $tipo = if ($scan) { 'Análisis de compatibilidad' } elseif ($enReversion) { 'Durante la reversión' }
+                    elseif ($archivo.Name -eq 'setupapi.dev.log') { 'Controlador' } elseif ($texto -match '\bMIG\b|MIGRATE_DATA') { 'Migración' }
+                    else { 'Error de instalación' }
+            $peso = if ($enReversion) { 20 } elseif ($scan -and $codigo -eq '0xC1900210') { 10 }
+                    elseif ($extendido -and $archivo.Name -eq 'setuperr.log') { 80 }
+                    elseif ($extendido) { 75 } elseif ($archivo.Name -eq 'setuperr.log') { 65 } else { 45 }
+            $fase = $faseIntento
+            if ($extendido) {
+                $fase = switch ($extendido[2]) { '1' {'DOWNLEVEL'} '2' {'SAFE_OS'} '3' {'FIRST_BOOT'} '4' {'SECOND_BOOT'} '5' {'UNINSTALL'} default {$fase} }
+                $operacion = $operaciones[$extendido.Substring($extendido.Length - 2)]
+                if ($operacion) { $fase += " / $operacion" }
+            }
+            $componente = $null
+            if ($seccionInf) { $texto = "$seccionInf · $texto" }
+            if ($tipo -eq 'Controlador' -and $texto -match '(?i)\b[\w.-]+\.inf\b') { $componente = $Matches[0] }
+            if ($tipo -eq 'Migración' -and $texto -match '(?i)\b(?:[a-z]:\\|HK(?:LM|CU|U)\\|HKEY_[A-Z_]+\\)[^\r\n"<>|]+?(?=\s+0x|[";\]]|$)') {
+                $componente = $Matches[0].Trim()
+            }
+            if ($archivo.Name -eq 'CBS.log' -and $texto -match '(?i)\b(?:Package_for_[\w.~%-]+|[\w.-]+\.manifest)\b') { $componente = $Matches[0] }
+            & $registrar $tipo $texto $ruta $fila.NumLinea $hora $codigo $extendido $fase $peso $componente
+        }
+    }
+
+    if ($fin) {
+        foreach ($evento in $Eventos) {
+            if ($evento.Hora -lt $inicio -or $evento.Hora -gt $fin.AddHours(2) -or $evento.Nivel -notin 'Error','Crítico') { continue }
+            & $registrar 'Windows Update' $evento.MensajeCompleto 'WindowsUpdateClient/Operational' $evento.IDEvento ($evento.Hora.ToString('yyyy-MM-dd HH:mm:ss')) $evento.CodigoError '' '' 25
+        }
+    }
+    if (-not $Carpeta -and $fin) {
+        try {
+            $centro = if ($momentoReinicio) { $momentoReinicio } else { $fin }
+            $eventos = Get-WinEvent -FilterHashtable @{ LogName = 'System'; Level = 1,2,3; StartTime = $centro.AddMinutes(-30); EndTime = $centro.AddMinutes(30) } -MaxEvents 150 -ErrorAction Stop
+            $fuentes.Add([pscustomobject]@{ Ruta = 'Eventos System'; Estado = "Leído alrededor de $centro" })
+            foreach ($evento in ($eventos | Where-Object ProviderName -match 'Disk|Ntfs|stor|WHEA|Kernel-Power|BugCheck|WER-SystemErrorReporting')) {
+                & $registrar 'Evento de sistema' $evento.Message ("System / {0}" -f $evento.ProviderName) $evento.RecordId ($evento.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) ([string]$evento.Id) '' '' 30
+            }
+        } catch { $fuentes.Add([pscustomobject]@{ Ruta = 'Eventos System'; Estado = [string]$_.CategoryInfo.Category }) }
+    }
+
+    $comprobaciones['Inicio de Setup'] = $modoInicio
+    if ($resultadoScan) { $comprobaciones['Análisis de compatibilidad previo'] = $resultadoScan }
+    $resultados = @($hallazgos | Group-Object -Property {
+        if ($_.Codigo) { '{0}|{1}|{2}|{3}|{4}|{5}' -f $_.Tipo, $_.Codigo, $_.Extendido, $_.Fase, [IO.Path]::GetFileName($_.Archivo), $_.Componente }
+        else { '{0}|{1}' -f $_.Tipo, $_.Detalle }
+    } | ForEach-Object {
+        $primero = $_.Group | Sort-Object Peso, Hora -Descending | Select-Object -First 1
+        $relacionada = if ($primero.Archivo -like '*setuperr.log' -and $primero.Hora -and $contexto.ContainsKey($primero.Hora)) {
+            ($contexto[$primero.Hora] | ForEach-Object { "$($_.Ruta):$($_.Fila.NumLinea) · $($_.Fila.Texto)" }) -join "`n"
+        } else { '' }
+        $primero | Add-Member -NotePropertyName NotaRelacionada -NotePropertyValue $relacionada
+        $primero | Add-Member -NotePropertyName Apariciones -NotePropertyValue $_.Count
+        $primero
+    } | Sort-Object Peso, Hora -Descending | Select-Object -First 100)
+    $conservar = if (@($hallazgos | Where-Object Codigo -eq '0xC1900204').Count) { 'Windows Setup rechazó la opción de migración solicitada (0xC1900204).' }
+                 else { 'Pendiente de confirmación en Windows Setup.' }
+
+    if (-not $Carpeta) { Get-ComprobacionesEquipo -Medio $Medio -Comprobaciones $comprobaciones }
+    $nivel = if (@($resultados | Where-Object Peso -ge 95).Count) { 'Hallazgo explícito de Setup' }
+             elseif (@($resultados | Where-Object Peso -ge 65).Count) { 'Causa probable' }
+             else { 'Datos insuficientes para atribuir un bloqueo' }
+    $informe = [ordered]@{
+        Version = 1; Inicio = $inicio; Fin = $fin; Nivel = $nivel; Conservar = $conservar
+        Comprobaciones = $comprobaciones; Fuentes = @($fuentes.ToArray()); Hallazgos = $resultados; Comparacion = @()
+    }
+    $ocultar = {
+        param([string]$Texto)
+        $Texto = $Texto -replace '(?i)([a-z]:\\Users\\)[^\\\r\n"<>|]+?(?=\\|["\r\n]|$)', '$1[oculto]'
+        foreach ($identidad in @($env:USERNAME, $env:COMPUTERNAME)) {
+            if ($identidad) { $Texto = $Texto -replace ('(?<![\w-])' + [regex]::Escape($identidad) + '(?![\w-])'), '[oculto]' }
+        }
+        $Texto
+    }
+    if ($Anonimizar) {
+        foreach ($item in $informe.Hallazgos) {
+            foreach ($clave in 'Detalle','Archivo','NotaRelacionada','Componente') { $item.$clave = & $ocultar $item.$clave }
+        }
+        foreach ($item in $informe.Fuentes) {
+            $item.Ruta = & $ocultar $item.Ruta
+            $item.Estado = & $ocultar $item.Estado
+        }
+        foreach ($clave in @($comprobaciones.Keys)) { $comprobaciones[$clave] = & $ocultar $comprobaciones[$clave] }
+    }
+    if ($InformeAnterior) {
+        try {
+            $previo = Get-Content -LiteralPath $InformeAnterior -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if ($previo.Version -ne 1) { throw 'Formato de informe no admitido.' }
+            $claveHallazgo = {
+                $detalle = if (-not $_.Codigo) { $_.Detalle }
+                           elseif ($_.PSObject.Properties['Componente'] -and $_.Componente) { "$($_.Fase) | $($_.Componente)" }
+                           else { $_.Fase }
+                $clave = "$($_.Tipo) | $($_.Codigo) | $($_.Extendido) | $detalle"
+                if ($Anonimizar) { & $ocultar $clave } else { $clave }
+            }
+            $anterior = @($previo.Hallazgos | Where-Object Peso -ge 65 | ForEach-Object $claveHallazgo | Select-Object -Unique)
+            $actual = @($resultados | Where-Object Peso -ge 65 | ForEach-Object $claveHallazgo | Select-Object -Unique)
+            $informe.Comparacion = @(
+                foreach ($item in $anterior) { if ($item -notin $actual) { "Sin coincidencia en la evidencia actual: $item" } }
+                foreach ($item in $actual) { if ($item -notin $anterior) { "Hallazgo nuevo: $item" } }
+            )
+        } catch {
+            $mensaje = "No se pudo comparar el informe: $($_.Exception.Message)"
+            $informe.Comparacion = @(if ($Anonimizar) { & $ocultar $mensaje } else { $mensaje })
+        }
+    }
+    [pscustomobject]$informe
+}
+
+function Format-EvidenciaActualizacion {
+    param($Evidencia)
+    if (-not $Evidencia) { return }
+    'EVIDENCIA DE WINDOWS SETUP'
+    $Evidencia.Nivel
+    "Conservar archivos y aplicaciones: $($Evidencia.Conservar)"
+    if ($Evidencia.Fin) { "Ventana del intento: $($Evidencia.Inicio) a $($Evidencia.Fin)" }
+    foreach ($clave in $Evidencia.Comprobaciones.Keys) { "${clave}: $($Evidencia.Comprobaciones[$clave])" }
+    ''
+    'HALLAZGOS'
+    foreach ($hallazgo in $Evidencia.Hallazgos) {
+        "[$($hallazgo.Tipo)] $($hallazgo.Codigo) $($hallazgo.Extendido) $($hallazgo.Fase) · $($hallazgo.Apariciones) apariciones"
+        "  $($hallazgo.Hora) $($hallazgo.Archivo):$($hallazgo.Linea)"
+        if ($hallazgo.Componente) { "  Componente: $($hallazgo.Componente)" }
+        "  $($hallazgo.Detalle)"
+        if ($hallazgo.NotaRelacionada) { "  Contexto: $($hallazgo.NotaRelacionada)" }
+    }
+    if ($Evidencia.Comparacion.Count) {
+        ''
+        'COMPARACIÓN'
+        $Evidencia.Comparacion
+    }
+    ''
+    'COBERTURA'
+    foreach ($fuente in $Evidencia.Fuentes) { "$($fuente.Estado) · $($fuente.Ruta)" }
+}
+
 function ConvertTo-JsonTexto {
     param($Valor)
     if ($null -eq $Valor) { return 'null' }
@@ -749,7 +1235,9 @@ function New-ReporteHtml {
         [string]$RutaDestino,
         [datetime]$Fecha,
         $InfoLog,
-        [string[]]$ArchivosTxt = @()
+        [string[]]$ArchivosTxt = @(),
+        $Evidencia,
+        [switch]$OcultarRutaDestino
     )
 
     $canon = @{}
@@ -842,12 +1330,14 @@ function New-ReporteHtml {
     } elseif ($InfoLog.PSObject.Properties['RutaRollback']) {
         [string]$InfoLog.RutaRollback
     } else { '' }
+    $rutaVisible = if ($OcultarRutaDestino) { '[oculto]' } else { $RutaDestino }
     $meta = '{"app":' + (ConvertTo-JsonTexto $script:NOMBRE_APP) + ',"version":' + (ConvertTo-JsonTexto $script:VERSION_APP) +
             ',"motor":' + (ConvertTo-JsonTexto ($script:MotorPS + $(if ($script:EsFallback51) { ' (fallback 5.1)' } else { '' }))) +
-            ',"fecha":' + (ConvertTo-JsonTexto $Fecha.ToString('dd/MM/yyyy HH:mm:ss')) + ',"ruta":' + (ConvertTo-JsonTexto $RutaDestino) +
+            ',"fecha":' + (ConvertTo-JsonTexto $Fecha.ToString('dd/MM/yyyy HH:mm:ss')) + ',"ruta":' + (ConvertTo-JsonTexto $rutaVisible) +
             ',"rollback":' + (ConvertTo-JsonTexto $rutaRollback) + ',"panther":' + (ConvertTo-JsonTexto $rutaPanther) + ',"fallback":' + $(if ($InfoLog.EsFallback) { 'true' } else { 'false' }) + '}'
 
-    $json = '{"meta":' + $meta + ',"diag":' + $jDiag + ',"cats":[' + $bCat.ToString() + '],"archivos":[' + $bArch + '],"logFiles":[' + ($nombresLog -join ',') +
+    $evidenciaJson = if ($Evidencia) { ConvertTo-JsonTexto ($Evidencia | ConvertTo-Json -Depth 10 -Compress) } else { 'null' }
+    $json = '{"meta":' + $meta + ',"evidencia":' + $evidenciaJson + ',"diag":' + $jDiag + ',"cats":[' + $bCat.ToString() + '],"archivos":[' + $bArch + '],"logFiles":[' + ($nombresLog -join ',') +
             '],"detectados":' + $numDetectados + ',"codigos":[' + $bCod.ToString() + '],"eventos":[' + $bEv.ToString() + '],"logs":[' + $bLog.ToString() + ']}'
 
     $plantilla = @'
@@ -856,6 +1346,8 @@ function New-ReporteHtml {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>__TITULO__</title>
 <style>
+.evidencia{overflow-wrap:anywhere}.evidencia details{border-top:1px solid var(--bd);padding:10px 0}
+.evidencia details p{white-space:pre-wrap;margin:6px 0}.evidencia summary{cursor:pointer;font-weight:600}
 :root{--bg:#f3f4f6;--card:#fff;--tx:#1f2937;--mut:#6b7280;--bd:#e5e7eb;--ac:#2563eb;--hd:#111827;--row:#f9fafb}
 @media(prefers-color-scheme:dark){:root{--bg:#11111b;--card:#1e1e2e;--tx:#cdd6f4;--mut:#9399b2;--bd:#313244;--ac:#89b4fa;--hd:#181825;--row:#252536}}
 *{box-sizing:border-box}body{margin:0;font:14px/1.45 Segoe UI,system-ui,sans-serif;background:var(--bg);color:var(--tx)}
@@ -949,9 +1441,32 @@ function verEv(c){limpiaEv();$('evc').value=c;irA('eventos');pintaEv(true);}
 function verLog(c){limpiaLg();$('lc').value=c;irA('logs');pintaLg(true);}
 
 function resumen(){var r=$('s-resumen'),d=D.diag,c;
+ if(D.evidencia){
+  var evidencia=JSON.parse(D.evidencia), panel=el('div','card evidencia');
+  panel.appendChild(el('h2',null,'Evidencia de Windows Setup'));
+  panel.appendChild(el('p',null,evidencia.Nivel));
+  panel.appendChild(el('p',null,'Conservar archivos y aplicaciones: '+evidencia.Conservar));
+  if(evidencia.Fin)panel.appendChild(el('p','mut','Ventana del intento: '+evidencia.Inicio+' — '+evidencia.Fin));
+  var comprobaciones=el('ul');Object.keys(evidencia.Comprobaciones).forEach(function(k){comprobaciones.appendChild(el('li',null,k+': '+evidencia.Comprobaciones[k]));});panel.appendChild(comprobaciones);
+  evidencia.Hallazgos.forEach(function(h,i){
+   var ficha=el('details'),titulo=[h.Tipo,h.Codigo,h.Extendido,h.Fase].filter(Boolean).join(' · ');
+   ficha.id='hallazgo-'+(i+1);ficha.open=i===0;
+   ficha.appendChild(el('summary',null,titulo+' ('+h.Apariciones+')'));
+   var ref=el('a',null,'Enlace a este extracto');ref.href='#'+ficha.id;ficha.appendChild(ref);
+   ficha.appendChild(el('p','mut',[h.Hora,h.Archivo,h.Linea||''].filter(Boolean).join(' · ')));
+   if(h.Componente)ficha.appendChild(el('p',null,'Componente: '+h.Componente));
+   ficha.appendChild(el('p',null,h.Detalle));if(h.NotaRelacionada)ficha.appendChild(el('p',null,h.NotaRelacionada));
+   panel.appendChild(ficha);
+  });
+  var cobertura=el('details');cobertura.appendChild(el('summary',null,'Cobertura y comparación'));
+  evidencia.Fuentes.forEach(function(f){cobertura.appendChild(el('p',null,f.Estado+' · '+f.Ruta));});
+  evidencia.Comparacion.forEach(function(x){cobertura.appendChild(el('p',null,x));});panel.appendChild(cobertura);
+  r.appendChild(panel);
+  if(!d&&!ev.length&&!lg.length)return;
+ }
  c=el('div','card banner');
  if(d){c.appendChild(el('h2',null,d.causa));c.appendChild(el('p',null,d.desc));
-  var p=el('p','mut','Código principal: '+d.codigo+'  |  Confianza: '+d.conf+' ('+d.pct+' %)  |  Análisis: '+d.fecha);c.appendChild(p);}
+  var p=el('p','mut','Código principal: '+d.codigo+'  |  Análisis: '+d.fecha);c.appendChild(p);}
  else{c.appendChild(el('h2',null,'Sin diagnóstico'));c.appendChild(el('p','mut','Ejecute el ciclo automático completo para obtener un diagnóstico.'));}
  r.appendChild(c);
  var g=el('div','grid g4');
@@ -1021,6 +1536,8 @@ if(!D.archivos.length)ul.appendChild(el('li','mut','Sin archivos de texto adicio
  'Panther: '+(D.meta.panther||'carpeta no localizada')+(D.meta.fallback?' (ruta de respaldo)':''),
  'Rollback: '+(D.meta.rollback||'carpeta no localizada')].forEach(function(x){$('orig').appendChild(el('li',null,x));});
 resumen();pintaEv(true);pintaLg(true);pintaCod();irA('resumen');
+var ancla=location.hash.slice(1),hallazgo=/^hallazgo-\d+$/.test(ancla)&&$(ancla);
+if(hallazgo){hallazgo.open=true;hallazgo.scrollIntoView();}
 })();
 </script></body></html>
 '@
@@ -1033,7 +1550,7 @@ resumen();pintaEv(true);pintaLg(true);pintaCod();irA('resumen');
 }
 
 function Export-Reportes {
-    param([string]$RutaDestino)
+    param([string]$RutaDestino, $InfoLog, $Evidencia)
 
     if (-not $RutaDestino) { $RutaDestino = New-RutaReporte }
     New-Item -ItemType Directory -Path $RutaDestino -Force | Out-Null
@@ -1044,7 +1561,10 @@ function Export-Reportes {
     # --- Reporte 1: Resumen de diagnóstico ---
     $rutaResumen = Join-Path $RutaDestino 'Resumen_Diagnostico.txt'
 
-    $infoLog = Invoke-AnalisisPantherRollback
+    if (-not $InfoLog) { $InfoLog = Invoke-AnalisisPantherRollback }
+    if (-not $Evidencia -and $script:DiagnosticoActual -and $script:DiagnosticoActual.PSObject.Properties['Evidencia']) {
+        $Evidencia = $script:DiagnosticoActual.Evidencia
+    }
     $diagCausa    = if ($script:DiagnosticoActual) { $script:DiagnosticoActual.CausaPrincipal } else { 'No analizado' }
     $diagDesc     = if ($script:DiagnosticoActual) { $script:DiagnosticoActual.Descripcion }    else { 'Ejecute el ciclo de análisis primero.' }
     $diagCodigo   = if ($script:DiagnosticoActual) { $script:DiagnosticoActual.CodigoError }    else { 'N/A' }
@@ -1065,7 +1585,7 @@ RESULTADO DEL DIAGNÓSTICO
 Causa principal detectada : $diagCausa
 Descripción               : $diagDesc
 Código de error principal : $diagCodigo
-Nivel de confianza        : $diagConf$(if ($script:DiagnosticoActual) { " ($($script:DiagnosticoActual.PorcentajeConf) %)" })
+Fuerza de coincidencias   : $diagConf
 Códigos detectados        : $diagCodigos
 Fecha del análisis        : $diagFecha
 
@@ -1089,6 +1609,12 @@ DISTRIBUCIÓN DE CATEGORÍAS DETECTADAS
         $contenidoResumen += "  (Sin datos de categorías)`n"
     }
     $contenidoResumen += "`n================================================================================`n"
+    if ($Evidencia) {
+        $contenidoResumen += (Format-EvidenciaActualizacion $Evidencia) -join "`r`n"
+        $rutaEvidencia = Join-Path $RutaDestino 'Evidencia_Actualizacion.json'
+        $Evidencia | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $rutaEvidencia -Encoding UTF8 -ErrorAction Stop
+        $archivosGenerados.Add($rutaEvidencia)
+    }
     Set-Content -LiteralPath $rutaResumen -Value $contenidoResumen -Encoding UTF8 -NoNewline -ErrorAction Stop
     $archivosGenerados.Add($rutaResumen)
 
@@ -1152,7 +1678,7 @@ DISTRIBUCIÓN DE CATEGORÍAS DETECTADAS
 
     $nombresTxt = @($archivosGenerados | ForEach-Object { Split-Path $_ -Leaf })
     try {
-        $rutaHtml = New-ReporteHtml -RutaDestino $RutaDestino -Fecha $ahora -InfoLog $infoLog -ArchivosTxt $nombresTxt
+        $rutaHtml = New-ReporteHtml -RutaDestino $RutaDestino -Fecha $ahora -InfoLog $infoLog -ArchivosTxt $nombresTxt -Evidencia $Evidencia
         if ($rutaHtml) { $archivosGenerados.Add($rutaHtml) }
     } catch {
         Write-Verbose "No se pudo generar el informe HTML: $($_.Exception.Message)"
@@ -1194,14 +1720,23 @@ function Show-MenuPrincipal {
 
 function Show-DiagnosticoCLI {
     param([PSObject]$Diagnostico)
+    if ($Diagnostico.Evidencia) {
+        Write-Host "  $($Diagnostico.Evidencia.Nivel)" -ForegroundColor Cyan
+        Write-Host "  Conservar archivos y aplicaciones: $($Diagnostico.Evidencia.Conservar)"
+        foreach ($hallazgo in ($Diagnostico.Evidencia.Hallazgos | Select-Object -First 3)) {
+            Write-Host "  $($hallazgo.Tipo) · $($hallazgo.Codigo) $($hallazgo.Extendido) · $($hallazgo.Archivo):$($hallazgo.Linea)"
+        }
+    }
 
     Write-Host ""
     Write-Host "  ╔══════════════════════════════════════════════════════════════════════╗" -ForegroundColor Yellow
     Write-Host "  ║            RESULTADO DEL ANÁLISIS DE ROLLBACK                       ║" -ForegroundColor Yellow
     Write-Host "  ╠══════════════════════════════════════════════════════════════════════╣" -ForegroundColor Yellow
-    Write-Host "  ║  Causa detectada   : $($Diagnostico.CausaPrincipal.PadRight(47))║" -ForegroundColor Red
+    Write-Host "  ║  Categoría sugerida: $($Diagnostico.CausaPrincipal.PadRight(46))║" -ForegroundColor Yellow
     Write-Host "  ║  Código de error   : $($Diagnostico.CodigoError.PadRight(47))║" -ForegroundColor Red
-    Write-Host "  ║  Nivel de confianza: $($Diagnostico.NivelConfianza.PadRight(47))║" -ForegroundColor Green
+    if (-not $Diagnostico.Evidencia) {
+        Write-Host "  ║  Coincidencias    : $($Diagnostico.NivelConfianza.PadRight(47))║" -ForegroundColor Green
+    }
 
     # Dividir descripción en líneas de máx. 47 caracteres
     $palabras = $Diagnostico.Descripcion -split ' '
@@ -1334,7 +1869,8 @@ function Start-ModoCLI {
                     -Eventos $script:DatosEventos `
                     -LineasSetupErr $infoLog.LineasSetupErr `
                     -LineasSetupAct $infoLog.LineasSetupAct `
-                    -LineasRollback $infoLog.LineasRollback
+                    -LineasRollback $infoLog.LineasRollback `
+                    -Evidencia (Get-EvidenciaActualizacion -Eventos $script:DatosEventos)
 
                 Show-DiagnosticoCLI -Diagnostico $diag
 
@@ -1371,7 +1907,8 @@ function Start-ModoCLI {
                     -Eventos $script:DatosEventos `
                     -LineasSetupErr $infoLog.LineasSetupErr `
                     -LineasSetupAct $infoLog.LineasSetupAct `
-                    -LineasRollback $infoLog.LineasRollback
+                    -LineasRollback $infoLog.LineasRollback `
+                    -Evidencia (Get-EvidenciaActualizacion -Eventos $script:DatosEventos)
                 Write-Host "        Diagnóstico completado." -ForegroundColor Green
 
                 # Mostrar resultado
@@ -1379,7 +1916,7 @@ function Start-ModoCLI {
 
                 # Paso 4
                 Write-Host "  [4/4] Generando reportes en carpeta de salida..." -ForegroundColor Cyan
-                $archivos = Export-Reportes -RutaDestino $script:RutaReporteActual
+                $archivos = Export-Reportes -RutaDestino $script:RutaReporteActual -InfoLog $infoLog
                 Write-Host ""
                 Write-Host "  ╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Green
                 Write-Host "  ║           ARCHIVOS DE REPORTE GENERADOS                      ║" -ForegroundColor Green
@@ -2233,9 +2770,12 @@ function Start-ModoGUI {
     $actualizarBannerDiag = {
         param($diag)
         if ($diag) {
-            $txtDiagTitulo.Text    = "⚠ Causa de Rollback detectada: $($diag.CausaPrincipal)"
+            $txtDiagTitulo.Text    = "Categoría sugerida: $($diag.CausaPrincipal)"
             $txtDiagDesc.Text      = $diag.Descripcion
-            $txtDiagConfianza.Text = "Confianza: $($diag.NivelConfianza)"
+            $txtDiagConfianza.Text = if ($diag.Evidencia) { $diag.Evidencia.Nivel } else { "Evidencia: $($diag.NivelConfianza)" }
+            if ($diag.Evidencia) {
+                $txtDiagDesc.Text += "`nConservar archivos y aplicaciones: $($diag.Evidencia.Conservar)"
+            }
         }
 
         $eventos = @($script:DatosEventos)
@@ -2371,7 +2911,8 @@ function Start-ModoGUI {
     # ---- Tareas pesadas: se ejecutan en segundo plano con diálogo modal de progreso ----
     $funcionesTarea = @('New-RutaReporte','Get-RutaReporteRelativa','Invoke-EscaneoEventos','Get-RutaLogActiva',
                         'Read-LogPantherStreaming','Invoke-AnalisisPantherRollback','Invoke-DiagnosticoRollback','Export-Reportes',
-                        'ConvertTo-JsonTexto','ConvertTo-ValorCodigo','Get-ContextoCodigoError','New-ReporteHtml')
+                        'ConvertTo-JsonTexto','ConvertTo-ValorCodigo','Get-ContextoCodigoError','New-ReporteHtml',
+                        'Get-EvidenciaActualizacion','Get-ComprobacionesEquipo','Format-EvidenciaActualizacion')
     $variablesTarea = {
         param($eventos)
         @{
@@ -2392,9 +2933,9 @@ Invoke-EscaneoEventos | Out-Null
 $Progreso.Pct = 35; $Progreso.Texto = 'Analizando logs Panther y Rollback...'
 $info = Invoke-AnalisisPantherRollback
 $Progreso.Pct = 60; $Progreso.Texto = 'Ejecutando diagnóstico automático...'
-$diag = Invoke-DiagnosticoRollback -Eventos $script:DatosEventos -LineasSetupErr $info.LineasSetupErr -LineasSetupAct $info.LineasSetupAct -LineasRollback $info.LineasRollback
+$diag = Invoke-DiagnosticoRollback -Eventos $script:DatosEventos -LineasSetupErr $info.LineasSetupErr -LineasSetupAct $info.LineasSetupAct -LineasRollback $info.LineasRollback -Evidencia (Get-EvidenciaActualizacion -Eventos $script:DatosEventos)
 $Progreso.Pct = 75; $Progreso.Texto = 'Generando reportes...'
-Export-Reportes -RutaDestino $RutaReporteActual | Out-Null
+Export-Reportes -RutaDestino $RutaReporteActual -InfoLog $info | Out-Null
 $Progreso.Pct = 100; $Progreso.Texto = 'Completado'
 @{ Eventos = $script:DatosEventos; Info = $info; Diag = $diag }
 '@
@@ -2774,9 +3315,12 @@ function Show-PopupSeleccionUI {
 Get-MotorPowerShell | Out-Null
 
 # Verificar y elevar privilegios
-if (-not (Test-EsAdministrador)) {
+if (($ModoUI -ne 'Diagnostico' -or -not $CarpetaLogs) -and -not (Test-EsAdministrador)) {
     # Intentar auto-elevación
-    $elevado = Invoke-AutoElevacion -ModoUI $ModoUI
+    $elevado = Invoke-AutoElevacion -ModoUI $ModoUI -Opciones @{
+        CarpetaLogs = $CarpetaLogs; Medio = $Medio; InformeAnterior = $InformeAnterior
+        Destino = $Destino; Anonimizar = $Anonimizar
+    }
     if (-not $elevado) {
         # La instancia sin privilegios debe terminar
         exit 0
@@ -2790,6 +3334,22 @@ if ([string]::IsNullOrEmpty($ModoUI)) {
 
 # Lanzar la interfaz elegida
 switch ($ModoUI) {
+    'Diagnostico' {
+        if ($CarpetaLogs -and -not (Test-Path -LiteralPath $CarpetaLogs -PathType Container)) {
+            throw "Carpeta de logs no válida: $CarpetaLogs"
+        }
+        $evidencia = Get-EvidenciaActualizacion -Carpeta $CarpetaLogs -Medio $Medio -InformeAnterior $InformeAnterior -Anonimizar:$Anonimizar
+        if (-not $Destino) { $Destino = New-RutaReporte }
+        New-Item -ItemType Directory -Path $Destino -Force -ErrorAction Stop | Out-Null
+        $txt = Join-Path $Destino 'Evidencia_Actualizacion.txt'
+        Format-EvidenciaActualizacion $evidencia | Set-Content -LiteralPath $txt -Encoding UTF8 -ErrorAction Stop
+        $json = Join-Path $Destino 'Evidencia_Actualizacion.json'
+        $evidencia | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $json -Encoding UTF8 -ErrorAction Stop
+        $infoVacia = @{ LineasSetupErr = @(); LineasSetupAct = @(); LineasRollback = @(); RutaPanther = ''; RutaRollback = ''; EsFallback = $false }
+        New-ReporteHtml -RutaDestino $Destino -Fecha (Get-Date) -InfoLog $infoVacia -Evidencia $evidencia -ArchivosTxt @('Evidencia_Actualizacion.txt','Evidencia_Actualizacion.json') -OcultarRutaDestino:$Anonimizar
+        $txt
+        $json
+    }
     'GUI' { Start-ModoGUI }
     'CLI' { Start-ModoCLI }
     default {

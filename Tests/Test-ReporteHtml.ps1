@@ -16,7 +16,7 @@ function Assert($condicion, $mensaje) { if (-not $condicion) { throw $mensaje } 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("reporte-html-test-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
-    $script:NOMBRE_APP = 'Test'; $script:VERSION_APP = '1'; $script:MotorPS = 'test'; $script:EsFallback51 = $false
+    $script:NOMBRE_APP = 'Win10UP2Win11advisor'; $script:VERSION_APP = 'Ejemplo'; $script:MotorPS = 'PowerShell'; $script:EsFallback51 = $false
     $script:INDICE_CODIGOS = $null
     $script:PATRONES_ROLLBACK = @{}
     $variantes = [System.Collections.Generic.List[PSObject]]::new()
@@ -26,7 +26,7 @@ try {
     $diagnostico = Invoke-DiagnosticoRollback -Eventos $variantes
     Assert ($diagnostico.CodigoError -ceq '0x00000017') 'Las variantes de un código deben sumar para elegir el principal'
     Assert ($diagnostico.CodigosDetectados -ceq '0x00000017, 0x00000001') 'El diagnóstico debe listar códigos canónicos únicos'
-    $script:DiagnosticoActual = [pscustomobject]@{ CausaPrincipal = 'Test'; Descripcion = 'Test'; CodigoError = '0x80070070'; NivelConfianza = 'Alta'; PorcentajeConf = 90; CodigosDetectados = '0x80070070'; CategoriasDetectadas = @{}; FechaAnalisis = Get-Date }
+    $script:DiagnosticoActual = [pscustomobject]@{ CausaPrincipal = 'Espacio en disco'; Descripcion = 'Ejemplo de coincidencia detectada en los registros.'; CodigoError = '0x80070070'; NivelConfianza = 'Alta'; PorcentajeConf = 90; CodigosDetectados = '0x80070070'; CategoriasDetectadas = @{}; FechaAnalisis = Get-Date }
     $mensaje = ('e' * 4100) + "`r`nEVENTO_FINAL </script>"
     $linea = ('l' * 2100) + "`r`nLOG_FINAL </script>"
     $niveles = @("Cr$([char]0x00ed)tico", 'Error', 'Advertencia', "Informaci$([char]0x00f3)n", 'Detallado')
@@ -40,7 +40,22 @@ try {
         $logs.Add([pscustomobject]@{ NumLinea = $i; Severidad = 'Error'; CodigoError = '0xdeadbeef'; Texto = $textoLog })
     }
     $info = [pscustomobject]@{ LineasSetupErr = $logs; LineasSetupAct = @(); LineasRollback = @(); RutaPanther = ''; EsFallback = $false }
-    $ruta = New-ReporteHtml -RutaDestino $tmp -Fecha (Get-Date) -InfoLog $info
+    $evidencia = [pscustomobject]@{
+        Nivel = 'Hallazgo explícito de Setup'
+        Conservar = 'Windows Setup rechazó la opción de migración solicitada (0xC1900204).'
+        Inicio = [datetime]'2025-02-01T10:00:00'
+        Fin = [datetime]'2025-02-01T10:05:00'
+        Comprobaciones = @{ 'Inicio de Setup' = 'Inicio desde Windows indicado por Setup' }
+        Fuentes = @(@{ Estado = 'Leído'; Ruta = 'Panther\CompatData.xml' })
+        Comparacion = @()
+        Hallazgos = @(@{
+            Tipo = 'Aplicación bloqueante'; Codigo = '0xC1900208'; Extendido = ''; Fase = 'DOWNLEVEL'
+            Apariciones = 1; Hora = '2025-02-01 10:05:00'; Archivo = 'Panther\CompatData.xml'; Linea = 0
+            Detalle = 'Ejemplo de bloqueo marcado por el análisis de compatibilidad.'
+            NotaRelacionada = 'setupact.log:1803 · Aplicación de prueba'
+        })
+    }
+    $ruta = New-ReporteHtml -RutaDestino $tmp -Fecha (Get-Date) -InfoLog $info -Evidencia $evidencia -OcultarRutaDestino
     $html = [IO.File]::ReadAllText($ruta, [Text.Encoding]::UTF8)
     $json = [regex]::Match($html, '(?s)<script type="application/json" id="datos">(.*?)</script>').Groups[1].Value
     $d = $json | ConvertFrom-Json
