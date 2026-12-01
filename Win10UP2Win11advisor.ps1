@@ -1114,7 +1114,7 @@ DISTRIBUCIÓN DE CATEGORÍAS DETECTADAS
     $extractos = @(
         @{ Nombre = 'Panther_setuperr.txt'; Lineas = $infoLog.LineasSetupErr; Ruta = $infoLog.RutaPanther; Limite = '5.000'; Respaldo = $infoLog.EsFallback },
         @{ Nombre = 'Panther_setupact.txt'; Lineas = $infoLog.LineasSetupAct; Ruta = $infoLog.RutaPanther; Limite = '10.000'; Respaldo = $infoLog.EsFallback },
-        @{ Nombre = 'Rollback_Logs.txt'; Lineas = $infoLog.LineasRollback; Ruta = $infoLog.RutaRollback; Limite = '3.000' }
+        @{ Nombre = 'Rollback_Logs.txt'; Lineas = $infoLog.LineasRollback; Ruta = $infoLog.RutaRollback; Limite = '3.000'; Respaldo = $false }
     )
     foreach ($extracto in $extractos) {
         if (-not $extracto.Lineas.Count) { continue }
