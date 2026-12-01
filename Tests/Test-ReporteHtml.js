@@ -49,6 +49,15 @@ async function main() {
     assert.equal(await evaluate("document.querySelectorAll('#evb tr').length"), 300);
     assert.equal(await evaluate("[...document.querySelectorAll('.kpi')].find(x => x.querySelector('.t').textContent === 'Códigos distintos').querySelector('.v').textContent"), '3');
     assert.equal(await evaluate("document.querySelectorAll('#cb tr').length - JSON.parse(document.querySelector('#datos').textContent).codigos.length"), 0);
+    assert.equal(await evaluate("document.querySelector('#hallazgo-1 a').hash"), '#hallazgo-1');
+    assert.equal(await evaluate("document.querySelector('.evidencia').textContent.includes('0xC1900204')"), true);
+    if (process.env.ADVISOR_CAPTURA) {
+      await send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
+      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+      const { data } = await send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(process.env.ADVISOR_CAPTURA, Buffer.from(data, 'base64'));
+      await send('Emulation.clearDeviceMetricsOverride');
+    }
     await send('Page.bringToFront');
     await evaluate("document.querySelector('[data-t=eventos]').click()");
     const focus = "document.querySelector('#evb .msg-toggle')";
