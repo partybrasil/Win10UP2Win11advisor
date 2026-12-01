@@ -44,7 +44,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'SilentlyContinue'
 
 $script:NOMBRE_APP    = 'Win10UP2Win11advisor'
-$script:VERSION_APP   = '1.0.0'
+$script:VERSION_APP   = '1.0.1'
 $script:TITULO_APP    = 'Win10UP2Win11advisor - Asistente de Diagnóstico de Actualización'
 
 # Rutas de logs de actualización (primarias y fallback)
@@ -284,7 +284,8 @@ function Read-LogPantherStreaming {
     param(
         [string]$RutaArchivo,
         [ValidateRange(1,100000)][int]$MaxLineas = 10000,
-        [ValidateRange(0,100000)][int]$Ultimas = 0
+        [ValidateRange(0,100000)][int]$Ultimas = 0,
+        [ValidateRange(0,100000)][int]$EvidenciaIntermedia = 0
     )
 
     $lineas = [System.Collections.Generic.List[PSObject]]::new()
@@ -297,6 +298,7 @@ function Read-LogPantherStreaming {
         $lector = [IO.StreamReader]::new($flujo, [Text.Encoding]::UTF8, $true, 65536)
         $inicio = [Collections.Generic.List[object]]::new()
         $final = [Collections.Generic.Queue[object]]::new()
+        $relevantes = [Collections.Generic.Queue[object]]::new()
         $numLinea = 0
         while (-not $lector.EndOfStream -and ($numLinea -lt $MaxLineas -or $Ultimas)) {
             $linea = $lector.ReadLine()
@@ -304,11 +306,17 @@ function Read-LogPantherStreaming {
             if ($numLinea -le $MaxLineas) {
                 $inicio.Add(@($numLinea, $linea))
             } else {
-                if ($final.Count -eq $Ultimas) { [void]$final.Dequeue() }
+                if ($final.Count -eq $Ultimas) {
+                    $intermedia = $final.Dequeue()
+                    if ($EvidenciaIntermedia -and $intermedia[1] -match '(?i)\berror\b|\bfatal\b|0x[8c][0-9a-f]{7}\b|SetupHost::Initialize|SetupHost.*Command Line|SetupManager::Execute|(?:initiating|starting|entering).{0,30}rollback|ScanOnly|^\s*(?:!!!|>>>)') {
+                        if ($relevantes.Count -eq $EvidenciaIntermedia) { [void]$relevantes.Dequeue() }
+                        $relevantes.Enqueue($intermedia)
+                    }
+                }
                 $final.Enqueue(@($numLinea, $linea))
             }
         }
-        foreach ($fila in ($inicio.ToArray() + $final.ToArray())) {
+        foreach ($fila in ($inicio.ToArray() + $relevantes.ToArray() + $final.ToArray())) {
             $numLinea = $fila[0]
             $linea = $fila[1]
 
@@ -904,31 +912,30 @@ function Get-EvidenciaActualizacion {
     }
 
     # Anclar el intento en los registros de Setup, antes de consultar fuentes auxiliares.
-    $logs = @($archivos | Where-Object { $_.Name -match '^(setupact|setuperr)\.log$' } |
-        Sort-Object @{ Expression = { $_.Directory.Name -eq 'Rollback' } }, @{ Expression = { $_.Name -ne 'setupact.log' } }, @{ Expression = 'LastWriteTime'; Descending = $true })
+    $logs = @($archivos | Where-Object {
+        $_.Name -match '^(setupact|setuperr)\.log$' -or ($_.Directory.Name -eq 'Rollback' -and $_.Extension -eq '.log')
+    })
     $inicio = $null
     $fin = $null
     $datosLog = @{}
+    $arranques = [Collections.Generic.List[datetime]]::new()
     foreach ($archivo in $logs) {
-        $lectura = @(Read-LogPantherStreaming -RutaArchivo $archivo.FullName -MaxLineas 200 -Ultimas 1500)
+        $lectura = @(Read-LogPantherStreaming -RutaArchivo $archivo.FullName -MaxLineas 200 -Ultimas 1500 -EvidenciaIntermedia 2000)
         $datosLog[$archivo.FullName] = $lectura
-        if (-not $fin) {
-            $fechas = @($lectura | ForEach-Object {
-                if ($_.Texto -match $patronHora) {
-                    $fecha = [datetime]::MinValue
-                    if ([datetime]::TryParseExact(($Matches.hora -replace 'T',' '), 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$fecha)) { $fecha }
-                }
-            } | Sort-Object)
-            if ($fechas.Count) {
-                $fin = $fechas[-1]
-                $inicio = $fin.AddDays(-2)
-                $arranque = @($lectura | Where-Object { $_.Texto -match 'SetupHost::Initialize|SetupHost.*Command Line|SetupManager::Execute' -and $_.Texto -match $patronHora } | Select-Object -Last 1)
-                if ($arranque.Count -and $arranque[0].Texto -match $patronHora) {
-                    $fecha = [datetime]::MinValue
-                    if ([datetime]::TryParseExact(($Matches.hora -replace 'T',' '), 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$fecha)) { $inicio = $fecha }
-                }
+        foreach ($fila in $lectura) {
+            if ($fila.NumLinea -eq 0 -or $fila.Texto -notmatch $patronHora) { continue }
+            $fecha = [datetime]::MinValue
+            if (-not [datetime]::TryParseExact(($Matches.hora -replace 'T',' '), 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$fecha)) { continue }
+            if (-not $fin -or $fecha -gt $fin) { $fin = $fecha }
+            if ($archivo.Directory.Name -ne 'Rollback' -and $fila.Texto -match 'SetupHost::Initialize|SetupHost.*Command Line|SetupManager::Execute') {
+                $arranques.Add($fecha)
             }
         }
+    }
+    if ($fin) {
+        $inicio = $fin.AddDays(-2)
+        $arranque = $arranques | Where-Object { $_ -ge $inicio } | Sort-Object -Descending | Select-Object -First 1
+        if ($arranque) { $inicio = $arranque }
     }
     $contexto = @{}
     $modoInicio = 'Origen del inicio sin determinar'
@@ -961,10 +968,6 @@ function Get-EvidenciaActualizacion {
             continue
         }
         if ($archivo.Extension -eq '.xml') {
-            if ($inicio -and ($archivo.LastWriteTime -lt $inicio.AddHours(-1) -or $archivo.LastWriteTime -gt $fin.AddHours(12))) {
-                $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = 'Fuera de la ventana del intento' })
-                continue
-            }
             $lectorXml = $null
             try {
                 $opciones = [Xml.XmlReaderSettings]::new()
@@ -975,16 +978,25 @@ function Get-EvidenciaActualizacion {
                 $doc = [Xml.XmlDocument]::new()
                 $doc.XmlResolver = $null
                 $doc.Load($lectorXml)
+                $fechaXml = [datetime]::MinValue
+                $fechaInterna = $doc.SelectSingleNode("//*[local-name()='UpgradeStartTime' or local-name()='ScanTime' or local-name()='ReportTime']")
+                if ($fechaInterna) {
+                    [void][datetime]::TryParse($fechaInterna.InnerText, [Globalization.CultureInfo]::InvariantCulture, 'AllowWhiteSpaces', [ref]$fechaXml)
+                }
+                if ($fechaXml -eq [datetime]::MinValue -and $archivo.Name -match '(?<fecha>\d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2})') {
+                    [void][datetime]::TryParseExact($Matches.fecha, 'yyyy_MM_dd_HH_mm_ss', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$fechaXml)
+                }
+                $fechaConocida = $fechaXml -ne [datetime]::MinValue
+                if (-not $fechaConocida -and -not $Carpeta) { $fechaXml = $archivo.LastWriteTime }
+                if ($inicio -and $fechaXml -ne [datetime]::MinValue -and
+                    ($fechaXml -lt $inicio.AddHours(-2) -or $fechaXml -gt $fin.AddHours(12))) {
+                    $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = 'Fuera de la ventana del intento' })
+                    continue
+                }
+                $estadoXml = if ($Carpeta -and -not $fechaConocida) { 'Leído: fecha del intento sin confirmar' } else { 'Leído' }
                 if ($archivo.Name -eq 'SetupDiagResults.xml') {
                     $nodos = $doc.SelectNodes("//*[local-name()='ProfileName' or local-name()='FailureData' or local-name()='FailureDetails' or local-name()='LastPhase' or local-name()='LastOperation' or local-name()='Error' or local-name()='LogErrorLine' or local-name()='DeviceDriverInfo']")
                     $detalle = ($nodos | ForEach-Object { '{0}: {1}' -f $_.LocalName, $_.InnerText }) -join ' · '
-                    $inicioXml = $doc.SelectSingleNode("//*[local-name()='UpgradeStartTime']")
-                    $fechaXml = [datetime]::MinValue
-                    if ($inicio -and $inicioXml -and [datetime]::TryParse($inicioXml.InnerText, [ref]$fechaXml) -and
-                        ($fechaXml -lt $inicio.AddHours(-2) -or $fechaXml -gt $fin.AddHours(2))) {
-                        $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = 'SetupDiag corresponde a otro intento' })
-                        continue
-                    }
                     if ($detalle) {
                         $codigoDiag = ''
                         $faseDiag = ''
@@ -1016,9 +1028,19 @@ function Get-EvidenciaActualizacion {
                         }
                     }
                 } else {
-                    $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = 'XML de migración disponible' })
+                    $entradas = $doc.SelectNodes("//*[local-name()='Error' or local-name()='Failure' or local-name()='FailedObject' or @ErrorCode or @Error or @Status='Failed' or @Result='Failed']")
+                    foreach ($entrada in ($entradas | Select-Object -First 50)) {
+                        $atributos = ($entrada.Attributes | ForEach-Object { '{0}={1}' -f $_.Name, $_.Value }) -join ' · '
+                        $texto = $entrada.InnerText.Trim()
+                        if ($texto.Length -gt 1000) { $texto = $texto.Substring(0,1000) + '…' }
+                        $detalle = ("$atributos $texto").Trim()
+                        if (-not $detalle) { continue }
+                        $codigo = if ($detalle -match '(?i)\b0x([0-9a-f]{8})\b') { '0x' + $Matches[1].ToUpperInvariant() } else { '' }
+                        $objeto = @('Path','File','Object','Key','Name' | ForEach-Object { $entrada.GetAttribute($_) } | Where-Object { $_ } | Select-Object -First 1)
+                        & $registrar -Tipo 'Migración (XML)' -Detalle $detalle -Ruta $ruta -Codigo $codigo -Fase 'MIGRATE_DATA' -Peso 55 -Componente ($objeto -join '')
+                    }
                 }
-                $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = 'Leído' })
+                $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = $estadoXml })
             } catch {
                 $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = "XML ilegible: $($_.Exception.Message)" })
             } finally { if ($lectorXml) { $lectorXml.Dispose() } }
@@ -1026,10 +1048,10 @@ function Get-EvidenciaActualizacion {
         }
 
         $filas = @(if ($datosLog.ContainsKey($ruta)) { $datosLog[$ruta] } else {
-            Read-LogPantherStreaming -RutaArchivo $ruta -MaxLineas 100 -Ultimas 800
+            Read-LogPantherStreaming -RutaArchivo $ruta -MaxLineas 100 -Ultimas 800 -EvidenciaIntermedia 1000
         })
         $estado = if (@($filas | Where-Object NumLinea -eq 0).Count) { 'Inaccesible' }
-                  elseif ($filas.Count -gt 1 -and $filas[-1].NumLinea -gt $filas.Count) { 'Extracto: inicio y final' }
+                  elseif ($filas.Count -gt 1 -and $filas[-1].NumLinea -gt $filas.Count) { 'Extracto: inicio, final y líneas intermedias relevantes' }
                   else { 'Leído' }
         $fuentes.Add([pscustomobject]@{ Ruta = $ruta; Estado = $estado })
         $enReversion = $archivo.Directory.Name -eq 'Rollback'
@@ -1138,7 +1160,7 @@ function Get-EvidenciaActualizacion {
         $primero | Add-Member -NotePropertyName Apariciones -NotePropertyValue $_.Count
         $primero
     } | Sort-Object Peso, Hora -Descending | Select-Object -First 100)
-    $conservar = if (@($hallazgos | Where-Object Codigo -eq '0xC1900204').Count) { 'Windows Setup rechazó la opción de migración solicitada (0xC1900204).' }
+    $conservar = if (@($hallazgos | Where-Object { $_.Codigo -eq '0xC1900204' -and $_.Tipo -in 'Error de instalación','Análisis de compatibilidad' -and $_.Peso -gt 20 }).Count) { 'Windows Setup rechazó la opción de migración solicitada (0xC1900204).' }
                  else { 'Pendiente de confirmación en Windows Setup.' }
 
     if (-not $Carpeta) { Get-ComprobacionesEquipo -Medio $Medio -Comprobaciones $comprobaciones }
@@ -1677,12 +1699,8 @@ DISTRIBUCIÓN DE CATEGORÍAS DETECTADAS
     }
 
     $nombresTxt = @($archivosGenerados | ForEach-Object { Split-Path $_ -Leaf })
-    try {
-        $rutaHtml = New-ReporteHtml -RutaDestino $RutaDestino -Fecha $ahora -InfoLog $infoLog -ArchivosTxt $nombresTxt -Evidencia $Evidencia
-        if ($rutaHtml) { $archivosGenerados.Add($rutaHtml) }
-    } catch {
-        Write-Verbose "No se pudo generar el informe HTML: $($_.Exception.Message)"
-    }
+    $rutaHtml = New-ReporteHtml -RutaDestino $RutaDestino -Fecha $ahora -InfoLog $infoLog -ArchivosTxt $nombresTxt -Evidencia $Evidencia
+    $archivosGenerados.Add($rutaHtml)
 
     return $archivosGenerados
 }
@@ -1916,7 +1934,13 @@ function Start-ModoCLI {
 
                 # Paso 4
                 Write-Host "  [4/4] Generando reportes en carpeta de salida..." -ForegroundColor Cyan
-                $archivos = Export-Reportes -RutaDestino $script:RutaReporteActual -InfoLog $infoLog
+                try {
+                    $archivos = Export-Reportes -RutaDestino $script:RutaReporteActual -InfoLog $infoLog
+                } catch {
+                    Write-Host "  No se completó la exportación: $($_.Exception.Message)" -ForegroundColor Red
+                    Read-Host 'Presione ENTER para continuar' | Out-Null
+                    break
+                }
                 Write-Host ""
                 Write-Host "  ╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Green
                 Write-Host "  ║           ARCHIVOS DE REPORTE GENERADOS                      ║" -ForegroundColor Green
@@ -1940,7 +1964,13 @@ function Start-ModoCLI {
             '5' {
                 Write-Host ""
                 Write-Host "  [*] Generando reportes..." -ForegroundColor Cyan
-                $archivos = Export-Reportes -RutaDestino $script:RutaReporteActual
+                try {
+                    $archivos = @(Export-Reportes -RutaDestino $script:RutaReporteActual)
+                } catch {
+                    Write-Host "  No se completó la exportación: $($_.Exception.Message)" -ForegroundColor Red
+                    Read-Host 'Presione ENTER para continuar' | Out-Null
+                    break
+                }
                 Write-Host "  [+] Archivos generados: $($archivos.Count)" -ForegroundColor Green
                 foreach ($arch in $archivos) {
                     Write-Host "      - $(Split-Path $arch -Leaf)" -ForegroundColor DarkGreen

@@ -1,4 +1,4 @@
-# Uso: pwsh -File Tests\Test-ReporteHtml.ps1 [-BrowserPath 'C:\...\msedge.exe']
+﻿# Uso: pwsh -File Tests\Test-ReporteHtml.ps1 [-BrowserPath 'C:\...\msedge.exe']
 param([string]$BrowserPath = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe")
 $ErrorActionPreference = 'Stop'
 $ps1 = Join-Path $PSScriptRoot '..\Win10UP2Win11advisor.ps1'
@@ -73,6 +73,10 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $destinoInvalido 'Informe_Unificado.html') | Out-Null
     try { New-ReporteHtml -RutaDestino $destinoInvalido -Fecha (Get-Date) -InfoLog $info -ErrorAction Continue | Out-Null } catch { $fallo = $true }
     Assert $fallo 'El fallo de escritura no llegó al catch con ErrorAction Continue'
+    function Invoke-AnalisisPantherRollback { $info }
+    $falloExportacion = $false
+    try { Export-Reportes -RutaDestino $destinoInvalido | Out-Null } catch { $falloExportacion = $true }
+    Assert $falloExportacion 'Export-Reportes ocultó un error de escritura del HTML'
     if (-not (Test-Path -LiteralPath $BrowserPath)) { throw "No se encontró el navegador: $BrowserPath" }
     & node (Join-Path $PSScriptRoot 'Test-ReporteHtml.js') $ruta $BrowserPath
     if ($LASTEXITCODE -ne 0) { throw 'Fallaron las pruebas del navegador' }
@@ -92,7 +96,6 @@ try {
     Assert ($rollback.meta.rollback -eq $info.RutaRollback) 'Falta la ruta de Rollback'
     Assert ($rollback.logFiles[$rollback.logs[0][0]] -eq 'Rollback/primero.log') 'Origen incorrecto del primer log'
     Assert ($rollback.logFiles[$rollback.logs[1][0]] -eq 'Rollback/segundo.log') 'Origen incorrecto del segundo log'
-    function Invoke-AnalisisPantherRollback { $info }
     Export-Reportes -RutaDestino $tmp | Out-Null
     $extracto = [IO.File]::ReadAllText((Join-Path $tmp 'Rollback_Logs.txt'))
     $resumen = [IO.File]::ReadAllText((Join-Path $tmp 'Resumen_Diagnostico.txt'))
